@@ -30,7 +30,7 @@ PR 或 Issue 有未看的新动态时，卡片上的「PR/Issue N」变成强调
 
 「PR 与 Issue」页签按状态分组：新动态、进行中、已合并、已关闭、全部，有状态没确认的才出现「待确认」，每组带数量；有新动态时打开就在「新动态」，「全部」里按状态分小标题。可以按最近提到、最近动态、编号或仓库排序，再点一次反过来；分组和排序记在这台设备上。搜索在所有分组里找，写明每条的状态。每条第一行是编号、标题、类型、状态和「跳转」，第二行是仓库和可以点过去的来源对话，下面是「当时的问题」和「说明」。一次列 100 条，几百条也不卡。
 
-界面里不再写介绍和用法：PR 页签上方的长段说明、收藏和设置里的介绍、对话列表下面的按键说明、胶囊卡片里「总览页在哪」那一行都去掉了，设置的名字只说它做什么；PR 页签只在正在扫描、有对话读不出来或 gh 不可用时才多一行说明。这些都写在 README 里。
+界面里不再写介绍和用法：PR 页签上方的长段说明、收藏和设置里的介绍、对话列表下面的按键说明、胶囊卡片里「总览页在哪」那一行都去掉了，设置的名字只说它做什么；PR 页签只在正在扫描（这时也写明有几个对话读不出来）或 gh 不可用时才多一行说明。这些都写在 README 里。
 
 另外两处：含有 PR 或 Issue 编号的标签（如 shop-web #42）一律不显示，手动设的照常；子对话的「请求」只显示问题本身，插件给子对话第一条消息加的背景和「请在这个子对话里处理…」两行不再算进去。
 
@@ -62,7 +62,7 @@ While a PR or issue has unseen news, PR/Issue N on the card is in the highlight 
 
 The PRs and issues tab sorts them into groups with their counts: News, Open, Merged, Closed, All, and Unconfirmed while some have no state yet; it opens on News when there is any, and All has a heading per state. It orders by last mention, last activity, number or repository, and selecting the order again turns it around; the group and the order are kept on this device. A search looks in every group and says each hit's state. Each item's first line is its number, title, kind, state and Go; the second its repository and the conversation it came from, which takes you there; then what was asked and its note. A hundred are listed at a time; hundreds stay quick.
 
-The interface no longer explains itself: the long paragraph on top of the PRs tab, the introductions of Favorites and Settings, the line of keys under the list and the capsule card's line on where the overview is are gone, and a setting's name says what it does; the PRs tab adds a line only while it is reading conversations, could not read some, or cannot reach GitHub through gh. The README says all that.
+The interface no longer explains itself: the long paragraph on top of the PRs tab, the introductions of Favorites and Settings, the line of keys under the list and the capsule card's line on where the overview is are gone, and a setting's name says what it does; the PRs tab adds a line only while it is reading conversations (saying how many it could not read) or cannot reach GitHub through gh. The README says all that.
 
 Two more: a tag that carries a PR or issue number never shows (one you set by hand still does), and a child conversation's Asked shows the problem alone, without the background and "please handle…" lines the extension puts in its first message.
 

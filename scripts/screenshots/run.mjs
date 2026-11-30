@@ -129,6 +129,7 @@ for (const accent of ACCENTS)
   for (const scheme of /** @type {const} */ (["light", "dark"])) {
     SCENES.push(
       { name: `accent-card-${accent}-${scheme}-zh`, dir: checks, scene: "card", card: "news", locale: "zh-CN", scheme, accent, crop: "card" },
+      { name: `accent-card-${accent}-${scheme}-en`, dir: checks, scene: "card", card: "news", locale: "en", scheme, accent, crop: "card" },
       { name: `accent-prs-${accent}-${scheme}-zh`, dir: checks, scene: "overview", check: "prs-top", locale: "zh-CN", scheme, accent, width: 760 },
     );
   }
@@ -362,7 +363,22 @@ try {
     }
   }
   // Sheets of images just drawn (or drawn before), side by side.
+  const NAMES = {
+    "zh-CN": { cyan: "青蓝（默认）", blue: "蓝", ink: "墨色", amber: "橙棕", light: "浅色", dark: "深色" },
+    en: { cyan: "Cyan (default)", blue: "Blue", ink: "Ink", amber: "Amber", light: "Light", dark: "Dark" },
+  };
   const sheets = [
+    // README and listing: the four highlight colours, light above and dark below.
+    ...(/** @type {const} */ (["zh-CN", "en"])).map((locale) => ({
+      name: `accents-${locale === "en" ? "en" : "zh"}`,
+      dir: out,
+      title: "",
+      columns: 4,
+      plain: true,
+      images: (/** @type {const} */ (["light", "dark"])).flatMap((scheme) =>
+        ACCENTS.map((accent) => ({ file: `accent-card-${accent}-${scheme}-zh`, from: locale === "en" ? `accent-card-${accent}-${scheme}-en` : undefined, caption: `${NAMES[locale][accent]} · ${NAMES[locale][scheme]}` })),
+      ),
+    })),
     {
       name: "sheet-accents-zh",
       title: "强调色：青蓝 · 蓝 · 墨色 · 橙棕（浅色、深色）——运行中、当前里程碑、亮起的 PR/Issue、页脚；PR 页签的顶部",
@@ -390,24 +406,26 @@ try {
     /** @type {Array<{ src: string, caption: string }>} */
     const images = [];
     for (const image of sheet.images) {
-      const source = "path" in image && image.path ? image.path : path.join(checks, `${image.file}.png`);
+      const source = "path" in image && image.path ? image.path : path.join(checks, `${("from" in image && image.from) || image.file}.png`);
       if (!existsSync(source)) throw new Error(`${sheet.name}: ${source} is not drawn yet`);
       images.push({ src: `data:image/png;base64,${(await readFile(source)).toString("base64")}`, caption: image.caption });
     }
-    const setup = /** @type {Scene} */ ({ scene: "sheet", locale: "zh-CN", scheme: "light", sheet: { title: sheet.title, columns: sheet.columns, images } });
+    const setup = /** @type {Scene} */ ({ scene: "sheet", locale: "zh-CN", scheme: "light", sheet: { title: sheet.title, columns: sheet.columns, images, plain: "plain" in sheet && sheet.plain === true } });
     const file = path.join(temp, `${sheet.name}.html`);
     await writeFile(file, page(setup));
     // At device scale 1: a sheet is for looking at, and twice as large would take the optimizer minutes.
-    const tab = await open(devtools, pathToFileURL(file).href, { width: 3600, height: 3000, scheme: "light", scale: 1 });
+    const plain = "plain" in sheet && sheet.plain === true;
+    const tab = await open(devtools, pathToFileURL(file).href, { width: 3600, height: 3000, scheme: "light", scale: plain ? SCALE : 1 });
     try {
       const started = Date.now();
       let state;
       while ((state = await tab.evaluate("window.__state")) === undefined && Date.now() - started < 15_000) await new Promise((resolve) => setTimeout(resolve, 50));
       if (state !== "ready") throw new Error(`${sheet.name}: ${(await tab.evaluate("window.__error")) ?? "the sheet did not get ready"}`);
       const rect = await tab.evaluate("window.__finish()");
-      const png = await capture(tab, rect, true);
-      const target = path.join(checks, `${sheet.name}.png`);
-      await mkdir(checks, { recursive: true });
+      const png = await capture(tab, rect, !plain);
+      const dir = "dir" in sheet && sheet.dir ? sheet.dir : checks;
+      const target = path.join(dir, `${sheet.name}.png`);
+      await mkdir(dir, { recursive: true });
       await writeFile(target, png);
       const { width, height } = decode(png);
       written.push({ file: target, bytes: png.length, width, height });

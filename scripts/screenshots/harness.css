@@ -662,3 +662,15 @@ body {
   max-width: 100%;
   border: 1px solid rgba(0, 0, 0, 0.12);
 }
+
+.sheet.plain {
+  gap: 14px 12px;
+  padding: 22px 24px 24px;
+  background: linear-gradient(135deg, #eef0f3 0%, #e4e8ee 100%);
+  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  color: #4b5560;
+}
+
+.sheet.plain img {
+  border: 0;
+}

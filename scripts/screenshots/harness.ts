@@ -93,7 +93,7 @@ export interface Scene {
   /** Capture only the hover card, with a little room around it (for sheets). */
   crop?: "card";
   /** The "sheet" scene: a title, and images already drawn (data URLs) in rows, with their captions. */
-  sheet?: { title: string; columns: number; images: Array<{ src: string; caption: string }> };
+  sheet?: { title: string; columns: number; images: Array<{ src: string; caption: string }>; plain?: boolean };
 }
 
 export type PageCheck =
@@ -513,8 +513,9 @@ async function cardScene(): Promise<void> {
     await sleep(120);
     await fitAndPoint(root, frame, row);
     if (scene.crop === "card") {
+      // The card alone, to its border: what is around it in the made-up window only distracts in a sheet.
       const box = rectOf(shownCard()!);
-      return { x: box.x - 12, y: box.y - 12, width: box.width + 24, height: box.height + 24 };
+      return { x: box.x - 1, y: box.y - 1, width: box.width + 2, height: box.height + 2 };
     }
     return rectOf(root);
   };
@@ -922,14 +923,15 @@ async function summaryScene(): Promise<void> {
 /** Images already drawn, side by side with their captions. */
 async function sheetScene(): Promise<void> {
   const sheet = scene.sheet!;
-  const root = el("div", { class: "sheet" }, el("h1", {}, sheet.title));
+  // A plain sheet is a README image: no title, no frames, the page's soft backdrop.
+  const root = el("div", { class: sheet.plain ? "sheet plain" : "sheet" }, ...(sheet.plain ? [] : [el("h1", {}, sheet.title)]));
   root.style.gridTemplateColumns = `repeat(${sheet.columns}, max-content)`;
   root.style.width = "max-content";
   for (const image of sheet.images) {
     const picture = el("img", { src: image.src, alt: "" });
     root.append(el("figure", {}, el("figcaption", {}, image.caption), picture));
   }
-  root.firstElementChild!.setAttribute("style", `grid-column: 1 / span ${sheet.columns}`);
+  if (!sheet.plain) root.firstElementChild!.setAttribute("style", `grid-column: 1 / span ${sheet.columns}`);
   document.body.append(root);
   await Promise.all([...root.querySelectorAll("img")].map((image) => image.decode().catch(() => undefined)));
   // At the images' own size: they are drawn at twice the CSS pixels.
