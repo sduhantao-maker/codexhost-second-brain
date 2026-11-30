@@ -4,13 +4,26 @@
 // temporary folder, and photographs it in headless Chrome through the DevTools protocol (device
 // scale factor 2). The diagrams are hand-written SVGs in docs/images, photographed the same way.
 // Every page is made up of demo data (scripts/screenshots/demo.ts); nothing is read from codexhost.
-// The "summary" images are checks rather than README images: "🔔 N" at the top of a mock codexhost
-// Web and a mock Codex Desktop sidebar, closed and with its list open, written to dist/screenshots
-// (not committed) to look at after changing how it is placed.
+// The "summary", "row", "card", "capsule" and "page-" images are checks rather than README images,
+// written to dist/screenshots (not committed) to look at after a change: "■ N" at the top of a mock
+// codexhost Web and a mock Codex Desktop sidebar, closed and with its list open; a hovered row of
+// each, card open, with nothing of the extension's on the row; the hover card in each of its states;
+// the capsule with its popover open; and the overview page ("Needs you" with the cursor, a row
+// opened, the list by project, no conversations, a search with no result, Favorites, PRs and issues,
+// Settings), also as narrow as a phone. All in light and dark, Chinese and English.
+// "glass-" checks put a made-up wallpaper behind a translucent host (the overview's Conversations and
+// PRs tabs, the hover card, the ■ N list, the ★ button), with the glass on and off, and the card over
+// a dark busy picture; "accent-" ones draw the card and the top of the PR tab in each highlight
+// colour, and "sheet-" ones lay those side by side (sheet-accents), and the typical card of `main`
+// beside this one (sheet-compare, when MAIN_CARD names the PNG drawn from main's code).
 //
 //   npm run screenshots              all images
 //   npm run screenshots -- hover     only those whose name contains "hover"
 //   npm run screenshots -- summary   only the summary checks
+//   npm run screenshots -- card-     only the card checks
+//   npm run screenshots -- page-     only the overview page checks
+//   npm run screenshots -- glass-    only the wallpaper checks
+//   npm run screenshots -- accent-   the accent checks and their sheet
 //
 // Needs Google Chrome; set CHROME to its executable when it is not in the usual place.
 import { spawn } from "node:child_process";
@@ -41,7 +54,11 @@ const CHROME_PATHS = [
   "/usr/bin/chromium",
 ].filter(Boolean);
 
-/** @typedef {{ scene: "hover" | "save" | "overview" | "summary", locale: "zh-CN" | "en", scheme: "light" | "dark", tab?: "conversations" | "favorites" | "refs", surface?: "web" | "desktop", list?: boolean }} Scene */
+/** @typedef {"needs" | "expanded" | "project" | "empty" | "noresult" | "favorites" | "prs" | "settings" | "agents" | "prs-top" | "prs-open" | "prs-merged" | "prs-closed" | "prs-unknown" | "prs-all" | "prs-number-down" | "prs-number-up" | "prs-search" | "prs-long" | "prs-long-open" | "prs-gh"} PageCheck */
+/** @typedef {{ scene: "hover" | "save" | "overview" | "summary" | "card" | "row" | "capsule" | "sheet", locale: "zh-CN" | "en", scheme: "light" | "dark", tab?: "conversations" | "favorites" | "refs", surface?: "web" | "desktop", list?: boolean, card?: string, check?: PageCheck, width?: number, crop?: "card", accent?: "cyan" | "blue" | "ink" | "amber", glass?: boolean, backdrop?: "wallpaper" | "busy", sheet?: { title: string, columns: number, images: Array<{ src: string, caption: string }> } }} Scene */
+/** The hover card's states the card checks show (scripts/screenshots/harness.ts, CardScene). */
+const CARD_STATES = ["typical", "news", "lit", "spinoff", "milestones", "milestones30", "children", "refs", "draft", "remote", "summarizing", "failed", "error", "compose", "long", "long-open", "tags", "narrow"];
+const ACCENTS = /** @type {const} */ (["cyan", "blue", "ink", "amber"]);
 /** @type {Array<{ name: string, dir: string } & Scene>} */
 const SCENES = [];
 for (const [suffix, locale] of /** @type {const} */ ([["zh", "zh-CN"], ["en", "en"]])) {
@@ -53,12 +70,68 @@ for (const [suffix, locale] of /** @type {const} */ ([["zh", "zh-CN"], ["en", "e
     { name: `favorites-${suffix}`, dir: out, scene: "overview", locale, scheme: "light", tab: "favorites" },
     { name: `prs-${suffix}`, dir: out, scene: "overview", locale, scheme: "light", tab: "refs" },
   );
-  for (const surface of /** @type {const} */ (["web", "desktop"]))
-    SCENES.push(
-      { name: `summary-${surface}-${suffix}`, dir: checks, scene: "summary", surface, locale, scheme: "light" },
-      { name: `summary-${surface}-list-${suffix}`, dir: checks, scene: "summary", surface, list: true, locale, scheme: "light" },
-    );
+  for (const scheme of /** @type {const} */ (["light", "dark"])) {
+    const dark = scheme === "dark" ? "-dark" : "";
+    for (const surface of /** @type {const} */ (["web", "desktop"]))
+      SCENES.push(
+        { name: `summary-${surface}${dark}-${suffix}`, dir: checks, scene: "summary", surface, locale, scheme },
+        { name: `summary-${surface}-list${dark}-${suffix}`, dir: checks, scene: "summary", surface, list: true, locale, scheme },
+        { name: `row-${surface}${dark}-${suffix}`, dir: checks, scene: "row", surface, locale, scheme },
+      );
+    for (const card of CARD_STATES) SCENES.push({ name: `card-${card}${dark}-${suffix}`, dir: checks, scene: "card", card, locale, scheme, ...(card === "narrow" ? { width: 260 } : {}) });
+    SCENES.push({ name: `capsule${dark}-${suffix}`, dir: checks, scene: "capsule", locale, scheme });
+    // The overview page as wide as the design's mock (panel E), to compare them side by side.
+    for (const check of /** @type {PageCheck[]} */ ([
+      "needs",
+      "expanded",
+      "project",
+      "empty",
+      "noresult",
+      "favorites",
+      "prs",
+      "settings",
+      "agents",
+      "prs-open",
+      "prs-merged",
+      "prs-closed",
+      "prs-unknown",
+      "prs-all",
+      "prs-number-down",
+      "prs-number-up",
+      "prs-search",
+      "prs-long",
+      "prs-long-open",
+      "prs-gh",
+    ]))
+      // The long PR as narrow as a window beside another, where its title and its request are cut.
+      SCENES.push({ name: `page-${check}-${scheme}-${suffix}`, dir: checks, scene: "overview", locale, scheme, check, width: check.startsWith("prs-long") ? 760 : 1100 });
+    // A wallpaper behind a translucent host: the page takes the host's background, what floats is frosted; and the same solid.
+    for (const glass of [true, false]) {
+      const off = glass ? "" : "-solid";
+      const look = { backdrop: /** @type {const} */ ("wallpaper"), ...(glass ? {} : { glass: false }) };
+      SCENES.push(
+        { name: `glass-page${off}-${scheme}-${suffix}`, dir: checks, scene: "overview", locale, scheme, tab: "conversations", ...look },
+        { name: `glass-prs${off}-${scheme}-${suffix}`, dir: checks, scene: "overview", locale, scheme, tab: "refs", ...look },
+        { name: `glass-card${off}-${scheme}-${suffix}`, dir: checks, scene: "hover", locale, scheme, ...look },
+        { name: `glass-card-over-sidebar${off}-${scheme}-${suffix}`, dir: checks, scene: "card", card: "narrow", width: 300, locale, scheme, ...look },
+        { name: `glass-list${off}-${scheme}-${suffix}`, dir: checks, scene: "summary", surface: "web", list: true, locale, scheme, ...look },
+        { name: `glass-save${off}-${scheme}-${suffix}`, dir: checks, scene: "save", locale, scheme, ...look },
+      );
+    }
+    // The worst case behind the glass: a dark busy picture.
+    SCENES.push({ name: `glass-card-busy-${scheme}-${suffix}`, dir: checks, scene: "card", card: "news", locale, scheme, backdrop: "busy" });
+  }
+  // And as narrow as codexhost Web on a phone.
+  SCENES.push({ name: `page-narrow-light-${suffix}`, dir: checks, scene: "overview", locale, scheme: "light", check: "needs", width: 420 });
 }
+// Each highlight colour, light and dark: the card (running, the current milestone, "PR/Issue" lit, the footer) and the top of the PR tab.
+for (const accent of ACCENTS)
+  for (const scheme of /** @type {const} */ (["light", "dark"])) {
+    SCENES.push(
+      { name: `accent-card-${accent}-${scheme}-zh`, dir: checks, scene: "card", card: "news", locale: "zh-CN", scheme, accent, crop: "card" },
+      { name: `accent-prs-${accent}-${scheme}-zh`, dir: checks, scene: "overview", check: "prs-top", locale: "zh-CN", scheme, accent, width: 760 },
+    );
+  }
 const DIAGRAMS = ["how-it-works-zh", "how-it-works-en"];
 
 const only = process.argv.slice(2);
@@ -209,8 +282,8 @@ class DevTools {
 }
 
 /**
- * Opens a tab of `width` CSS pixels at device scale factor 2 and loads `url` in it.
- * @param {DevTools} devtools @param {string} url @param {{ width: number, height: number, scheme: "light" | "dark" }} view
+ * Opens a tab of `width` CSS pixels at device scale factor 2 (or `scale`) and loads `url` in it.
+ * @param {DevTools} devtools @param {string} url @param {{ width: number, height: number, scheme: "light" | "dark", scale?: number }} view
  */
 async function open(devtools, url, view) {
   const { targetId } = await devtools.send("Target.createTarget", { url: "about:blank" });
@@ -219,7 +292,7 @@ async function open(devtools, url, view) {
   const send = (method, params) => devtools.send(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: SCALE, mobile: false });
+  await send("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: view.scale ?? SCALE, mobile: false });
   await send("Emulation.setTimezoneOverride", { timezoneId: TIMEZONE });
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Emulation.setEmulatedMedia", {
@@ -240,10 +313,14 @@ async function open(devtools, url, view) {
   return { send, evaluate, close: () => devtools.send("Target.closeTarget", { targetId }) };
 }
 
-/** @param {{ send: (method: string, params?: object) => Promise<any> }} tab @param {{ x: number, y: number, width: number, height: number }} rect */
-async function capture(tab, rect) {
+/**
+ * The PNG of `rect`, made smaller (`raw`: as Chrome sends it, for sheets far too large for the optimizer).
+ * @param {{ send: (method: string, params?: object) => Promise<any> }} tab @param {{ x: number, y: number, width: number, height: number }} rect @param {boolean} [raw]
+ */
+async function capture(tab, rect, raw = false) {
   const { data } = await tab.send("Page.captureScreenshot", { format: "png", clip: { ...rect, scale: 1 }, captureBeyondViewport: false, fromSurface: true });
-  return optimize(Buffer.from(data, "base64"));
+  const png = Buffer.from(data, "base64");
+  return raw ? png : optimize(png);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -260,13 +337,13 @@ try {
     await mkdir(dir, { recursive: true });
     const file = path.join(temp, `${name}.html`);
     await writeFile(file, page(setup));
-    const tab = await open(devtools, pathToFileURL(file).href, { width: WIDTH, height: 1400, scheme: setup.scheme });
+    const tab = await open(devtools, pathToFileURL(file).href, { width: setup.width ?? WIDTH, height: 1400, scheme: setup.scheme });
     try {
       const started = Date.now();
       let state;
       while ((state = await tab.evaluate("window.__state")) === undefined && Date.now() - started < 15_000) await new Promise((resolve) => setTimeout(resolve, 50));
       if (state !== "ready") throw new Error(`${name}: ${(await tab.evaluate("window.__error")) ?? "the scene did not get ready"}`);
-      if (setup.scene === "hover") {
+      if (setup.scene === "hover" || setup.scene === "card" || setup.scene === "row") {
         const target = await tab.evaluate("window.__target()");
         // From the window's edge onto the row, as a pointer would come.
         await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: target.y });
@@ -277,6 +354,60 @@ try {
       const rect = await tab.evaluate("window.__finish()");
       const png = await capture(tab, rect);
       const target = path.join(dir, `${name}.png`);
+      await writeFile(target, png);
+      const { width, height } = decode(png);
+      written.push({ file: target, bytes: png.length, width, height });
+    } finally {
+      await tab.close();
+    }
+  }
+  // Sheets of images just drawn (or drawn before), side by side.
+  const sheets = [
+    {
+      name: "sheet-accents-zh",
+      title: "强调色：青蓝 · 蓝 · 墨色 · 橙棕（浅色、深色）——运行中、当前里程碑、亮起的 PR/Issue、页脚；PR 页签的顶部",
+      columns: 4,
+      images: ACCENTS.flatMap((accent) => (/** @type {const} */ (["light", "dark"])).flatMap((scheme) => [
+        { file: `accent-card-${accent}-${scheme}-zh`, caption: `${accent} · ${scheme} · 卡片` },
+        { file: `accent-prs-${accent}-${scheme}-zh`, caption: `${accent} · ${scheme} · PR 页签` },
+      ])),
+    },
+    ...(process.env.MAIN_CARD
+      ? [
+          {
+            name: "sheet-compare-zh",
+            title: "典型卡片：main（左，白底、灰绿）和这个分支（右，沉稳底色、毛玻璃、青蓝）",
+            columns: 2,
+            images: [
+              { path: process.env.MAIN_CARD, caption: "main" },
+              { file: "card-typical-zh", caption: "feat/0.11-polish-ui" },
+            ],
+          },
+        ]
+      : []),
+  ];
+  for (const sheet of sheets.filter((item) => wanted(item.name))) {
+    /** @type {Array<{ src: string, caption: string }>} */
+    const images = [];
+    for (const image of sheet.images) {
+      const source = "path" in image && image.path ? image.path : path.join(checks, `${image.file}.png`);
+      if (!existsSync(source)) throw new Error(`${sheet.name}: ${source} is not drawn yet`);
+      images.push({ src: `data:image/png;base64,${(await readFile(source)).toString("base64")}`, caption: image.caption });
+    }
+    const setup = /** @type {Scene} */ ({ scene: "sheet", locale: "zh-CN", scheme: "light", sheet: { title: sheet.title, columns: sheet.columns, images } });
+    const file = path.join(temp, `${sheet.name}.html`);
+    await writeFile(file, page(setup));
+    // At device scale 1: a sheet is for looking at, and twice as large would take the optimizer minutes.
+    const tab = await open(devtools, pathToFileURL(file).href, { width: 3600, height: 3000, scheme: "light", scale: 1 });
+    try {
+      const started = Date.now();
+      let state;
+      while ((state = await tab.evaluate("window.__state")) === undefined && Date.now() - started < 15_000) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (state !== "ready") throw new Error(`${sheet.name}: ${(await tab.evaluate("window.__error")) ?? "the sheet did not get ready"}`);
+      const rect = await tab.evaluate("window.__finish()");
+      const png = await capture(tab, rect, true);
+      const target = path.join(checks, `${sheet.name}.png`);
+      await mkdir(checks, { recursive: true });
       await writeFile(target, png);
       const { width, height } = decode(png);
       written.push({ file: target, bytes: png.length, width, height });

@@ -114,9 +114,11 @@ export interface SnapshotResultV2 {
   /**
    * Only when the whole state would make the answer too large: the conversations sent as an
    * outline, with their milestones reached and in all. An outline in `state.conversations` has the
-   * title, status, last change, links and the current milestone; tags, spin-offs, tasks and the
-   * first date are left out (normalizeStateV2 reads them as empty), so read the state through it.
-   * A page asks for the rest with `conversation`.
+   * title, status, last change, links, the current milestone, and the tags that can show (shared
+   * with another conversation, or set by hand: then `pinned.tags`), so views made from the snapshot
+   * get the `shownTags` the backend's have; spin-offs, tasks, other tags and the first date are left
+   * out (normalizeStateV2 reads them as empty), so read the state through it. A page asks for the
+   * rest with `conversation`.
    */
   outline?: Record<string, [done: number, total: number]>;
   /** Only when even outlines are too much: how many of the oldest conversations and last requests were left out. */
@@ -175,9 +177,18 @@ export interface FavoriteGot {
 export type SummaryCalls = Record<"claude" | "codex", Record<"auto" | "manual" | "backfill", number>>;
 
 /** Model summaries: work in progress, today's calls, and the one-time backfill of older conversations. */
+/** At most this many conversations being summarized now are named (`SummarizerStatus.summarizing`); two run at once. */
+export const SUMMARIZING_LISTED = 8;
+
 export interface SummarizerStatus {
   running: number;
   queued: number;
+  /**
+   * The conversations being summarized right now, whoever asked (a reply, the backfill or the
+   * user): their ids, at most SUMMARIZING_LISTED; absent when none is. The card and the overview
+   * say "summarizing" for them, also when the backend started it itself.
+   */
+  summarizing?: string[];
   /** Today's calls (local day), counted on disk: `count` automatic ones against the daily `limit`, and all of them by model and reason. */
   today: { count: number; limit: number; calls: SummaryCalls };
   /**
@@ -220,7 +231,10 @@ export type SearchField = "ref" | "tag" | "title" | "milestone" | "task" | "spin
 export interface SearchResult {
   threadId: string;
   title: string;
+  /** Every tag, shown or not: a tag nobody else uses still finds the conversation. */
   tags: string[];
+  /** The tags worth showing, as `ConversationView.shownTags`. */
+  shownTags?: string[];
   status: import("./conversation.js").ConversationStatus;
   draft: boolean;
   /** Title of the current milestone. */

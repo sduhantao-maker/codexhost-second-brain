@@ -1,36 +1,167 @@
 /*
- * The overview page. Colours and shapes come from codexhost's page variables (--cx-page-*);
- * the values after each comma are fallbacks for hosts that do not set one.
+ * The overview page, in the terminal look of docs/superpowers/specs/2026-11-30-terminal-style-design.md:
+ * mono type for structure (labels, counts, ids, times, states, keys), the system sans for titles
+ * and sentences, one highlight colour, hairlines instead of cards and pills, glyphs instead of icons.
  *
- * Text in a colour reads at 4.5:1 or more on the host's light and dark themes: the accent and
- * danger colours are mixed a quarter of the way toward the text colour, and the success, warning
- * and merged colours (which codexhost does not set) have a light and a dark variant.
+ * Every colour comes from the --sb-* tokens below: tokenCss(".mlp") of src/ui/tokens.ts, verbatim,
+ * which the hover card, the markers, the capsule and the ★ button use too (test/tokens-shared.test.ts).
+ * The page follows the host's scheme (data-scheme) and the settings (data-accent, data-glass). With
+ * the glass the page paints no background of its own (--sb-canvas is transparent) and its fills and
+ * hairlines are the text colour at a few percent, so the host's surface, and what shows through it,
+ * is the page's background; without it, the calm solid one. Everything highlighted takes the one
+ * highlight colour (the accent token): labels, the current milestone, links and actions, the running
+ * state, news, the active tab and the cursor. Text in a colour reads at 4.5:1 or better on the solid backgrounds it is drawn
+ * on, and glyphs at 3:1; test/page-contrast.test.ts checks every pair the page uses. --sb-faint is
+ * below that, so it only draws what carries no meaning of its own: the dots of the dot matrix that
+ * are off.
  */
 
+/* tokens: begin (tokenCss(".mlp") of src/ui/tokens.ts, verbatim) */
 .mlp {
-  --mlp-success: var(--cx-page-success, #15803d);
-  --mlp-warning: var(--cx-page-warning, #a35a06);
-  --mlp-merged: #8250df;
-  /* Text on a strong accent or danger background. */
-  --mlp-on-strong: #fff;
-  --mlp-accent-text: color-mix(in srgb, var(--cx-page-accent, #2563eb) 75%, var(--cx-page-text, #1f2328));
-  --mlp-danger-text: color-mix(in srgb, var(--cx-page-danger, #c42b2b) 75%, var(--cx-page-text, #1f2328));
-  --mlp-success-text: color-mix(in srgb, var(--mlp-success) 70%, var(--cx-page-text, #1f2328));
-  --mlp-warning-text: color-mix(in srgb, var(--mlp-warning) 70%, var(--cx-page-text, #1f2328));
-  --mlp-merged-text: color-mix(in srgb, var(--mlp-merged) 70%, var(--cx-page-text, #1f2328));
+  --sb-bg: #f4f4f1;
+  --sb-page: #ebebe7;
+  --sb-fg: #1f2328;
+  --sb-muted: #5b6673;
+  --sb-faint: #97a0ab;
+  --sb-line: #dad9d3;
+  --sb-hover: #e9e9e4;
+  --sb-accent: #0e728e;
+  --sb-accent-fill: #0891b2;
+  --sb-accent-soft: rgba(8,145,178,.10);
+  --sb-ok: #2f7d4f;
+  --sb-warn: #8f5f00;
+  --sb-danger: #b3403a;
+  --sb-merged: #7d56c2;
+  --sb-shadow: 0 8px 24px rgba(15,23,42,.10);
+  --sb-surface: #f4f4f1;
+  --sb-canvas: #f4f4f1;
+  --sb-field: #f4f4f1;
+  --sb-blur: none;
+  --sb-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --sb-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+.mlp[data-scheme="dark"] {
+  --sb-bg: #21252b;
+  --sb-page: #282c34;
+  --sb-fg: #dcdfe4;
+  --sb-muted: #9aa2b1;
+  --sb-faint: #6b7280;
+  --sb-line: #3a3f4b;
+  --sb-hover: #2c313a;
+  --sb-accent: #5cc8d6;
+  --sb-accent-fill: #3c9fb0;
+  --sb-accent-soft: rgba(60,159,176,.14);
+  --sb-ok: #98c379;
+  --sb-warn: #e5c07b;
+  --sb-danger: #e06c75;
+  --sb-merged: #c678dd;
+  --sb-shadow: 0 8px 24px rgba(0,0,0,.35);
+  --sb-surface: #21252b;
+  --sb-canvas: #21252b;
+  --sb-field: #21252b;
+  --sb-blur: none;
+}
+.mlp[data-accent="blue"] {
+  --sb-accent: #2a5db0;
+  --sb-accent-fill: #3b78d8;
+  --sb-accent-soft: rgba(59,120,216,.10);
+}
+.mlp[data-scheme="dark"][data-accent="blue"] {
+  --sb-accent: #7fb2f5;
+  --sb-accent-fill: #5a94e0;
+  --sb-accent-soft: rgba(90,148,224,.14);
+}
+.mlp[data-accent="ink"] {
+  --sb-accent: #6a4fb3;
+  --sb-accent-fill: #2b3037;
+  --sb-accent-soft: rgba(106,79,179,.10);
+}
+.mlp[data-scheme="dark"][data-accent="ink"] {
+  --sb-accent: #b69cf0;
+  --sb-accent-fill: #c9cdd4;
+  --sb-accent-soft: rgba(182,156,240,.14);
+}
+.mlp[data-accent="amber"] {
+  --sb-accent: #a04a12;
+  --sb-accent-fill: #c8611b;
+  --sb-accent-soft: rgba(200,97,27,.10);
+}
+.mlp[data-scheme="dark"][data-accent="amber"] {
+  --sb-accent: #f0a56b;
+  --sb-accent-fill: #d98545;
+  --sb-accent-soft: rgba(217,133,69,.14);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .mlp:not([data-glass="off"]) {
+    --sb-surface: rgba(244,244,241,.82);
+    --sb-canvas: transparent;
+    --sb-field: rgba(31,35,40,.04);
+    --sb-blur: blur(20px) saturate(1.4);
+    --sb-hover: rgba(31,35,40,.05);
+    --sb-line: rgba(31,35,40,.12);
+    --sb-page: rgba(31,35,40,.05);
+  }
+  .mlp[data-scheme="dark"]:not([data-glass="off"]) {
+    --sb-surface: rgba(33,37,43,.92);
+    --sb-canvas: transparent;
+    --sb-field: rgba(220,223,228,.05);
+    --sb-blur: blur(20px) saturate(1.4);
+    --sb-hover: rgba(220,223,228,.06);
+    --sb-line: rgba(220,223,228,.12);
+    --sb-page: rgba(220,223,228,.06);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .mlp:not([data-glass="off"]) {
+    --sb-surface: #f4f4f1;
+    --sb-canvas: #f4f4f1;
+    --sb-field: #f4f4f1;
+    --sb-blur: none;
+    --sb-hover: #e9e9e4;
+    --sb-line: #dad9d3;
+    --sb-page: #ebebe7;
+  }
+  .mlp[data-scheme="dark"]:not([data-glass="off"]) {
+    --sb-surface: #21252b;
+    --sb-canvas: #21252b;
+    --sb-field: #21252b;
+    --sb-blur: none;
+    --sb-hover: #2c313a;
+    --sb-line: #3a3f4b;
+    --sb-page: #282c34;
+  }
+}
+/* tokens: end */
+
+.mlp {
   box-sizing: border-box;
-  max-width: 960px;
-  padding: 20px 24px 40px;
-  color: var(--cx-page-text, #1f2328);
-  font-size: 13.5px;
+  min-height: 100%;
+  padding: 18px 22px 32px;
+  background: var(--sb-canvas);
+  color: var(--sb-fg);
+  font-family: var(--sb-sans);
+  font-size: 13px;
   line-height: 1.5;
 }
 
 .mlp[data-scheme="dark"] {
-  --mlp-success: var(--cx-page-success, #5bd18b);
-  --mlp-warning: var(--cx-page-warning, #f5bd5a);
-  --mlp-merged: #b392f0;
-  --mlp-on-strong: #10141c;
+  color-scheme: dark;
+}
+
+/* The content keeps to a readable width; the background fills the host's page. */
+.mlp > * {
+  max-width: 1010px;
+}
+
+.mlp *,
+.mlp *::before,
+.mlp *::after {
+  box-sizing: border-box;
+}
+
+/* Zero specificity: each kind of button below sets its own type. */
+.mlp :where(button) {
+  font: inherit;
 }
 
 /* Read by screen readers, not shown. */
@@ -43,45 +174,38 @@
   white-space: nowrap;
 }
 
-.mlp *,
-.mlp *::before,
-.mlp *::after {
-  box-sizing: border-box;
+/* Focus is always visible: a 2 px accent outline. A row under the cursor shows its bar instead. */
+.mlp :focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 1px;
 }
 
-.mlp button {
-  font: inherit;
+.mlp .mlp-row-toggle:focus-visible,
+.mlp .mlp-need-title:focus-visible {
+  outline: none;
 }
 
+.mlp h2,
 .mlp h3 {
-  margin: 14px 0 4px;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mlp-header h1 {
-  margin: 0 0 4px;
-  font-size: 20px;
-  font-weight: 650;
+  margin: 0;
 }
 
 .mlp-intro {
-  margin: 0 0 12px;
-  color: var(--cx-page-text-muted, #5f6670);
+  margin: 0 0 10px;
+  color: var(--sb-muted);
 }
 
-.mlp-muted,
-.mlp-meta {
-  color: var(--cx-page-text-muted, #5f6670);
+.mlp-muted {
+  color: var(--sb-muted);
 }
 
 .mlp-meta {
-  font-size: 12px;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
 }
 
 .mlp-warn {
-  color: var(--mlp-warning-text);
+  color: var(--sb-warn);
 }
 
 .mlp-main {
@@ -94,151 +218,724 @@
   flex: 1;
 }
 
-.mlp-label {
-  font-weight: 500;
+/* A field label: mono, in the highlight, never the colour and weight of what it labels. */
+.mlp-label,
+.mlp-field-label {
+  color: var(--sb-accent);
+  font: 400 11.5px/1.5 var(--sb-mono);
 }
 
-/* Messages ------------------------------------------------------------------------------------ */
-
-.mlp-error,
-.mlp-notice {
+/* A labelled field: the label, then its text in the text colour, two lines at most. */
+.mlp-field-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
-  margin: 8px 0 12px;
-  padding: 6px 8px 6px 12px;
-  border: 1px solid var(--cx-page-danger, #c42b2b);
-  border-radius: var(--cx-page-radius, 8px);
-  color: var(--mlp-danger-text);
+  margin-top: 3px;
+  font-size: 12.5px;
 }
 
-.mlp-notice {
-  border-color: var(--cx-page-accent, #2563eb);
-  color: var(--cx-page-text, inherit);
+.mlp-field-row > .mlp-field-label {
+  flex: none;
 }
 
-/* Search -------------------------------------------------------------------------------------- */
+.mlp-field-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sb-fg);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  word-break: break-word;
+}
+
+.mlp-field-text.mlp-open {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: none;
+}
+
+/* Still cut after two lines: the field is the button that opens it in full in place, and cuts it again. */
+.mlp-clip {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mlp-clip:hover .mlp-field-text {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.mlp-id {
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+/* Header: the search with "/" as its prompt takes the row. The page's name is an h1 for assistive
+   technology only (.mlp-sr-only): the host already shows it on the page's tab. ------------------ */
+
+.mlp-header {
+  display: flex;
+  align-items: flex-start;
+}
 
 .mlp-find {
-  margin: 4px 0 8px;
+  flex: 1;
+  min-width: 0;
 }
 
 .mlp-find-box {
   position: relative;
-  max-width: 640px;
 }
 
-.mlp-find-icon {
+.mlp-find-prompt {
   position: absolute;
   top: 50%;
   left: 10px;
-  width: 15px;
-  height: 15px;
-  color: var(--cx-page-text-muted, #5f6670);
+  color: var(--sb-muted);
+  font: 12px/1 var(--sb-mono);
   transform: translateY(-50%);
   pointer-events: none;
 }
 
 .mlp .mlp-find-input {
-  padding: 7px 10px 7px 32px;
-  border-radius: var(--cx-page-radius, 8px);
-  font-size: 14px;
+  padding: 6px 10px 6px 24px;
+  font: 12px/1.5 var(--sb-mono);
 }
 
 .mlp-find-results {
   display: grid;
-  gap: 6px;
-  max-width: 640px;
   margin-top: 8px;
+  border-top: 1px solid var(--sb-line);
 }
 
 .mlp-find-results[hidden] {
   display: none;
 }
 
+.mlp-find-results > .mlp-meta,
+.mlp-find-results > .mlp-muted {
+  margin: 0;
+  padding: 8px 2px;
+}
+
 .mlp-hit {
-  padding: 8px 12px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--cx-page-radius, 10px);
-  background: var(--cx-page-surface, transparent);
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--sb-line);
 }
 
 .mlp-hit-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 4px 10px;
+}
+
+.mlp-hit-head .mlp-glyph {
+  width: 12px;
 }
 
 .mlp-hit-title {
   min-width: 0;
-  font-weight: 600;
+  font-weight: 500;
   word-break: break-word;
 }
 
 .mlp-hit-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 2px 12px;
   margin-top: 2px;
-  font-size: 12.5px;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
 }
 
 .mlp-match {
-  margin-top: 4px;
-  color: var(--cx-page-text-muted, #5f6670);
+  margin-top: 2px;
+  color: var(--sb-muted);
   font-size: 12.5px;
   word-break: break-word;
 }
 
-/* Sections ------------------------------------------------------------------------------------ */
+/* Messages -------------------------------------------------------------------------------------- */
+
+.mlp-messages:not(:empty) {
+  margin-top: 12px;
+}
+
+.mlp-error,
+.mlp-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--sb-line);
+  border-left: 2px solid var(--sb-danger);
+  color: var(--sb-fg);
+}
+
+.mlp-error > .mlp-main {
+  color: var(--sb-danger);
+}
+
+.mlp-notice {
+  border-left-color: var(--sb-accent);
+}
+
+/* Tabs: mono, with counts; the one shown has a 1 px accent underline ------------------------------ */
+
+.mlp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  margin: 14px 0 0;
+  border-bottom: 1px solid var(--sb-line);
+}
+
+.mlp-tab {
+  margin-bottom: -1px;
+  padding: 0 0 8px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: none;
+  color: var(--sb-muted);
+  font: 12px/1.5 var(--sb-mono);
+  cursor: pointer;
+}
+
+
+.mlp-tab:hover {
+  color: var(--sb-fg);
+}
+
+.mlp-tab[aria-selected="true"] {
+  border-bottom-color: var(--sb-accent);
+  color: var(--sb-fg);
+}
+
+/* "PR 与 Issue 58" with news not seen yet: the square before the count, both in the highlight. */
+.mlp-tab .mlp-pix {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+
+.mlp-tab[data-news] .mlp-tab-count {
+  color: var(--sb-accent);
+}
+
+/* Section labels: mono, spaced, with a count ------------------------------------------------------ */
 
 .mlp-section {
-  margin-top: 24px;
+  margin-top: 16px;
+}
+
+/* Headings of groups and sections are labels: mono, in the highlight; their counts are meta. */
+.mlp-section h2,
+.mlp-sec,
+.mlp-bucket-title,
+.mlp-detail h3,
+.mlp-refs-heading,
+.mlp-look-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--sb-accent);
+  font: 600 11px/1.5 var(--sb-mono);
+  letter-spacing: 0.08em;
 }
 
 .mlp-section h2 {
-  margin: 0 0 10px;
-  font-size: 15px;
-  font-weight: 650;
+  margin: 0 0 8px;
 }
 
-/* Conversation tree --------------------------------------------------------------------------- */
+.mlp-sec {
+  margin: 0 0 6px;
+}
 
-.mlp-tree {
-  display: grid;
+.mlp-sec-needs .mlp-sec-name {
+  color: var(--sb-accent);
+}
+
+.mlp-sec-count,
+.mlp-bucket-count {
+  color: var(--sb-muted);
+  font-weight: 400;
+}
+
+/* Conversations: "Needs you", the toggles, the dense rows ----------------------------------------- */
+
+.mlp-needs {
+  margin-bottom: 18px;
+}
+
+.mlp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 18px;
+  margin-bottom: 6px;
+}
+
+/* Mono text toggles: the one pressed is the text colour, underlined in the accent. */
+.mlp-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.mlp-seg {
+  display: inline-flex;
   gap: 6px;
+  padding: 0 0 1px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: none;
+  color: var(--sb-muted);
+  font: 12px/1.5 var(--sb-mono);
+  cursor: pointer;
 }
 
-.mlp-node {
-  border-radius: var(--cx-page-radius, 10px);
+
+.mlp-seg:hover {
+  color: var(--sb-fg);
 }
 
-.mlp-tree > .mlp-node {
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  background: var(--cx-page-surface, transparent);
+.mlp-seg[aria-pressed="true"] {
+  border-bottom-color: var(--sb-accent);
+  color: var(--sb-fg);
+  cursor: default;
 }
 
-.mlp-progress {
+.mlp-seg-count {
+  color: var(--sb-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.mlp-bucket {
+  margin-top: 14px;
+}
+
+.mlp-bucket-title {
+  margin: 0 0 4px;
+}
+
+.mlp-tree,
+.mlp-lines {
+  display: block;
+}
+
+.mlp-tree > .mlp-node + .mlp-node,
+.mlp-children > .mlp-node + .mlp-node,
+.mlp-need + .mlp-need {
+  border-top: 1px solid var(--sb-line);
+}
+
+/*
+ * One dense row, about 32 px: glyph | title | what it does now (or why it needs you) | reached/total |
+ * a 2 px bar | age. "Go" and "Got it" show over the right end under the pointer or the cursor.
+ */
+.mlp-row,
+.mlp-need {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1.25fr) minmax(0, 1fr) 46px 64px 40px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 32px;
+  padding: 6px 8px 6px 6px;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+}
+
+.mlp-row:hover,
+.mlp-need:hover,
+.mlp-row[data-cursor],
+.mlp-need[data-cursor],
+.mlp-node[data-flash] > .mlp-row {
+  background: var(--sb-hover);
+}
+
+.mlp-row[data-cursor],
+.mlp-need[data-cursor],
+.mlp-node[data-flash] > .mlp-row {
+  border-left-color: var(--sb-accent);
+}
+
+.mlp-row > .mlp-glyph,
+.mlp-need > .mlp-glyph {
+  grid-column: 1;
+}
+
+.mlp-row-toggle,
+.mlp-need-title {
+  grid-column: 2;
+}
+
+.mlp-row-current,
+.mlp-why {
+  grid-column: 3;
+}
+
+.mlp-row-progress {
+  grid-column: 4;
+}
+
+.mlp-bar {
+  grid-column: 5;
+}
+
+.mlp-row-time {
+  grid-column: 6;
+}
+
+/* The title is the button that opens the details; the rest of the line is plain text beside it. */
+.mlp-row-toggle,
+.mlp-need-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sb-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mlp-need-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlp-row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlp-node[data-expanded] > .mlp-row .mlp-row-title {
   font-weight: 600;
 }
 
-.mlp-current {
+.mlp-row-current {
   min-width: 0;
-  word-break: break-word;
+  overflow: hidden;
+  color: var(--sb-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.mlp-doing {
-  margin-top: 2px;
-  font-size: 12.5px;
-  word-break: break-word;
+.mlp-why {
+  min-width: 0;
+  overflow: hidden;
+  font: 11.5px/1.5 var(--sb-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlp-why[data-need="waiting"] {
+  color: var(--sb-warn);
+}
+
+/* A failed last turn: the ✗ in --sb-danger, the words in the row's own colour (dark --sb-danger
+   reads at 4.09:1 on --sb-hover, the row under the cursor; a glyph needs 3:1, words 4.5:1). */
+.mlp-why[data-need="failed"] {
+  color: var(--sb-fg);
+}
+
+.mlp-why[data-need="news"] {
+  color: var(--sb-accent);
+}
+
+.mlp-why[data-need="spinoff"] {
+  color: var(--sb-muted);
+}
+
+.mlp-row-progress,
+.mlp-row-time {
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mlp-row-time {
+  font-size: 11px;
+}
+
+/* The 2 px bar: reached in the accent's fill, the rest a hairline. Square, as rails are. */
+.mlp-bar {
+  display: block;
+  height: 2px;
+  background: var(--sb-line);
+}
+
+.mlp-bar > i {
+  display: block;
+  height: 2px;
+  background-color: var(--sb-accent-fill);
+}
+
+/*
+ * Over the count and the bar, left of the age, which stays in sight as on every other row. Nothing
+ * of its own behind it (the row may be glass): the count and the bar make way while it shows.
+ */
+.mlp-row-open,
+.mlp-need-actions {
+  position: absolute;
+  top: 50%;
+  right: 58px;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  background: none;
+  transform: translateY(-50%);
+}
+
+.mlp-row:is(:hover, :focus-within, [data-cursor]) > :is(.mlp-row-progress, .mlp-bar) {
+  visibility: hidden;
+}
+
+.mlp-node[data-expanded] > .mlp-row > :is(.mlp-row-progress, .mlp-bar) {
+  visibility: visible;
+}
+
+.mlp-row:hover > .mlp-row-open,
+.mlp-row:focus-within > .mlp-row-open,
+.mlp-row[data-cursor] > .mlp-row-open {
+  display: inline-flex;
+}
+
+/* An open row has "Go" in its details already. */
+.mlp-node[data-expanded] > .mlp-row > .mlp-row-open {
+  display: none;
+}
+
+.mlp-need:hover > .mlp-need-actions,
+.mlp-need:focus-within > .mlp-need-actions,
+.mlp-need[data-cursor] > .mlp-need-actions {
+  display: inline-flex;
+}
+
+.mlp-row-open {
+  padding: 1px 6px;
+  border: 1px solid var(--sb-accent);
+  border-radius: 3px;
+  color: var(--sb-accent);
+  font: 11.5px/1.4 var(--sb-mono);
+  cursor: pointer;
+}
+
+.mlp-row-open:hover {
+  text-decoration: underline;
+}
+
+/* Without a pointer that hovers (a touch screen), the actions of "Needs you" always show, on a line of their own. */
+@media (hover: none) {
+  .mlp-need > .mlp-need-actions {
+    position: static;
+    display: inline-flex;
+    grid-column: 2 / -1;
+    justify-self: start;
+    padding: 2px 0 0;
+    background: none;
+    transform: none;
+  }
+}
+
+/* State glyphs: one per row, coloured by state and never by colour alone (each has its own shape). */
+.mlp-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  color: var(--sb-muted);
+  font: 12px/1 var(--sb-mono);
+}
+
+.mlp-glyph[data-state="waiting"] {
+  color: var(--sb-warn);
+}
+
+.mlp-glyph[data-state="failed"] {
+  color: var(--sb-danger);
+}
+
+.mlp-glyph[data-state="running"],
+.mlp-glyph[data-state="news"] {
+  color: var(--sb-accent);
+}
+
+.mlp-glyph[data-state="done"] {
+  color: var(--sb-ok);
+}
+
+/* The news marker: a 6 px square in the accent, as on the sidebar row. */
+.mlp-pix {
+  display: block;
+  width: 6px;
+  height: 6px;
+  background-color: var(--sb-accent);
+}
+
+/* The dot matrix: a 3×3 grid of 3 px squares; a pair of lit ones goes round while the work runs. */
+.mlp-dots {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 3px);
+  gap: 1.5px;
+}
+
+.mlp-dots > i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  background-color: var(--sb-faint);
+  opacity: 0.45;
+  animation: mlp-dot 1.2s steps(1, end) infinite;
+}
+
+.mlp-dots > i:nth-child(1) {
+  animation-delay: -1.2s;
+}
+
+.mlp-dots > i:nth-child(2) {
+  animation-delay: -1.05s;
+}
+
+.mlp-dots > i:nth-child(3) {
+  animation-delay: -0.9s;
+}
+
+.mlp-dots > i:nth-child(6) {
+  animation-delay: -0.75s;
+}
+
+.mlp-dots > i:nth-child(9) {
+  animation-delay: -0.6s;
+}
+
+.mlp-dots > i:nth-child(8) {
+  animation-delay: -0.45s;
+}
+
+.mlp-dots > i:nth-child(7) {
+  animation-delay: -0.3s;
+}
+
+.mlp-dots > i:nth-child(4) {
+  animation-delay: -0.15s;
+}
+
+.mlp-dots > i:nth-child(5) {
+  background-color: currentColor;
+  opacity: 1;
+  animation: none;
+}
+
+@keyframes mlp-dot {
+  0% {
+    background-color: currentColor;
+    opacity: 1;
+  }
+
+  25%,
+  100% {
+    background-color: var(--sb-faint);
+    opacity: 0.45;
+  }
+}
+
+.mlp-badge {
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+  white-space: nowrap;
+}
+
+.mlp-draft {
+  padding: 0 4px;
+  border: 1px dashed var(--sb-line);
+  border-radius: 3px;
+  color: var(--sb-muted);
+  font: 11px/1.4 var(--sb-mono);
+}
+
+.mlp-badge[data-conv-status="active"],
+.mlp-live[data-state="running"] {
+  color: var(--sb-accent);
+}
+
+.mlp-badge[data-state="outdated"],
+.mlp-live[data-state="waiting"] {
+  color: var(--sb-warn);
+}
+
+.mlp-badge[data-conv-status="done"],
+.mlp-badge[data-state="installed"],
+.mlp-badge[data-ref-state="open"],
+.mlp-live[data-state="done"] {
+  color: var(--sb-ok);
+}
+
+.mlp-badge[data-state="unavailable"],
+.mlp-live[data-state="failed"] {
+  color: var(--sb-danger);
+}
+
+.mlp-badge[data-ref-state="merged"] {
+  color: var(--sb-merged);
+}
+
+.mlp-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.mlp-tag {
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+  white-space: nowrap;
+}
+
+.mlp-children-toggle {
+  display: block;
+  margin: 0 0 6px 34px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+  cursor: pointer;
+}
+
+
+.mlp-children-toggle::before {
+  content: "└ " / "";
+}
+
+.mlp-children-toggle:hover {
+  color: var(--sb-fg);
 }
 
 .mlp-children {
   margin: 0 0 6px 15px;
-  padding-left: 12px;
-  border-left: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
+  border-left: 1px solid var(--sb-line);
 }
 
 /* Deep delegation chains stop moving right. */
@@ -247,125 +944,47 @@
 }
 
 .mlp-more {
-  margin: 4px 0 2px;
-  font-size: 12.5px;
+  margin: 6px 0 2px;
+  font: 11.5px/1.5 var(--sb-mono);
 }
 
-/* Status dots and badges ------------------------------------------------------------------------ */
 
-.mlp-status {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 7px;
-  border-radius: 50%;
-  background: var(--cx-page-text-muted, #9ca3af);
+.mlp-empty {
+  margin: 8px 0;
 }
 
-.mlp-hit-head .mlp-status {
-  margin-top: 0;
-}
-
-.mlp-status[data-status="running"] {
-  background: var(--cx-page-accent, #2563eb);
-}
-
-.mlp-status[data-status="waiting"] {
-  background: var(--cx-page-warning, #d97706);
-}
-
-.mlp-status[data-status="unknown"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--cx-page-text-muted, #9ca3af);
-}
-
-.mlp-badge {
-  padding: 1px 8px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--cx-page-text, #000) 8%, transparent);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.mlp-badge[data-conv-status="active"],
-.mlp-badge[data-ms-state="current"] {
-  background: color-mix(in srgb, var(--cx-page-accent, #2563eb) 12%, transparent);
-  color: var(--mlp-accent-text);
-}
-
-.mlp-badge[data-conv-status="paused"],
-.mlp-badge[data-state="outdated"] {
-  background: color-mix(in srgb, var(--mlp-warning) 12%, transparent);
-  color: var(--mlp-warning-text);
-}
-
-.mlp-badge[data-conv-status="done"],
-.mlp-badge[data-ms-state="done"],
-.mlp-badge[data-state="installed"],
-.mlp-badge[data-ref-state="open"] {
-  background: color-mix(in srgb, var(--mlp-success) 12%, transparent);
-  color: var(--mlp-success-text);
-}
-
-.mlp-badge[data-ref-state="merged"] {
-  background: color-mix(in srgb, var(--mlp-merged) 12%, transparent);
-  color: var(--mlp-merged-text);
-}
-
-.mlp-draft {
-  border: 1px dashed var(--cx-page-border, rgba(0, 0, 0, 0.25));
-  background: transparent;
-  color: var(--cx-page-text-muted, #5f6670);
-}
-
-.mlp-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.mlp-tag {
-  padding: 0 7px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: 10px;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 11.5px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
-.mlp-id {
-  color: var(--cx-page-text-muted, #5f6670);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
-
-/* Expanded conversation ------------------------------------------------------------------------- */
+/* A row opened in place: the hover card's tree and plain text buttons ----------------------------- */
 
 .mlp-detail {
-  margin: 0 10px 10px 32px;
-  padding: 10px 12px 12px;
-  border-radius: var(--cx-page-radius, 8px);
-  background: color-mix(in srgb, var(--cx-page-text, #000) 3%, transparent);
+  margin: 0 0 10px 25px;
+  padding: 4px 8px 10px 12px;
+  border-left: 1px solid var(--sb-line);
+}
+
+.mlp-detail h3 {
+  margin: 12px 0 4px;
 }
 
 .mlp-detail-meta,
 .mlp-detail-tags {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.mlp-detail-meta {
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+.mlp-detail-meta .mlp-link {
+  font: 11.5px/1.5 var(--sb-mono);
 }
 
 .mlp-detail-title,
 .mlp-detail-tags {
   margin-top: 6px;
-}
-
-.mlp-detail-tags .mlp-tags {
-  margin-top: 0;
 }
 
 .mlp-milestones {
@@ -375,73 +994,53 @@
 }
 
 .mlp-ms {
-  position: relative;
-  padding: 2px 0 4px 22px;
-}
-
-/* The line that joins one milestone to the next. */
-.mlp-ms::before {
-  position: absolute;
-  top: 18px;
-  bottom: -4px;
-  left: 6px;
-  width: 1px;
-  background: var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  content: "";
-}
-
-.mlp-ms:last-child::before {
-  display: none;
+  padding: 1px 0;
 }
 
 .mlp-ms-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  min-height: 26px;
+  min-height: 24px;
+}
+
+.mlp-ms-mark,
+.mlp-task-mark,
+.mlp-spin-mark {
+  flex: none;
+  width: 18px;
+  color: var(--sb-muted);
+  font: 12px/1.6 var(--sb-mono);
+}
+
+.mlp-ms[data-state="done"] > .mlp-ms-head .mlp-ms-mark,
+.mlp-task[data-done] .mlp-task-mark {
+  color: var(--sb-ok);
+}
+
+.mlp-ms[data-state="current"] > .mlp-ms-head .mlp-ms-mark {
+  color: var(--sb-accent);
 }
 
 .mlp-ms-text {
   flex: 1;
   min-width: 0;
-  padding-top: 2px;
+  padding-top: 1px;
   word-break: break-word;
-}
-
-.mlp-ms-text > * + * {
-  margin-left: 8px;
-}
-
-.mlp-ms-text .mlp-badge {
-  display: inline-block;
-}
-
-.mlp-ms-mark {
-  position: absolute;
-  top: 4px;
-  left: 0;
-  width: 13px;
-  text-align: center;
-  font-size: 12px;
-}
-
-.mlp-ms[data-state="done"] .mlp-ms-mark {
-  color: var(--mlp-success-text);
-}
-
-.mlp-ms[data-state="current"] .mlp-ms-mark {
-  color: var(--mlp-accent-text);
-}
-
-.mlp-ms[data-state="planned"] .mlp-ms-mark,
-.mlp-ms[data-state="planned"] .mlp-ms-title {
-  color: var(--cx-page-text-muted, #5f6670);
 }
 
 .mlp-ms-title {
   min-width: 0;
-  font-weight: 600;
   word-break: break-word;
+}
+
+/* The current milestone: bold, in the highlight. */
+.mlp-ms[data-state="current"] .mlp-ms-title {
+  color: var(--sb-accent);
+  font-weight: 600;
+}
+
+.mlp-ms[data-state="planned"] .mlp-ms-title {
+  color: var(--sb-muted);
 }
 
 .mlp-ms-head .mlp-editor {
@@ -449,8 +1048,8 @@
 }
 
 .mlp-tasks {
-  margin: 2px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 0 0 0 18px;
   list-style: none;
 }
 
@@ -459,32 +1058,13 @@
 .mlp-spin {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  margin: 0 -6px;
-  padding: 2px 6px;
-  border-radius: 6px;
+  gap: 0;
+  padding: 1px 0;
+  font-size: 12.5px;
 }
 
-.mlp-task:hover,
-.mlp-doing-row:hover,
-.mlp-spin:hover {
-  background: color-mix(in srgb, var(--cx-page-text, #000) 5%, transparent);
-}
-
-.mlp-task-mark,
-.mlp-spin-mark {
-  flex: none;
-  width: 14px;
-  color: var(--cx-page-text-muted, #5f6670);
-  text-align: center;
-}
-
-.mlp-task[data-done] .mlp-task-mark {
-  color: var(--mlp-success-text);
-}
-
-.mlp-task[data-done] .mlp-task-text {
-  color: var(--cx-page-text-muted, #5f6670);
+.mlp-task .mlp-task-text {
+  color: var(--sb-muted);
 }
 
 .mlp-carried {
@@ -494,13 +1074,14 @@
 
 .mlp-doing-row {
   align-items: center;
-  color: var(--mlp-accent-text);
+  margin-left: 18px;
+  color: var(--sb-accent);
 }
 
-.mlp-doing-row .mlp-doing {
+.mlp-doing {
   flex: 1;
   min-width: 0;
-  margin: 0;
+  word-break: break-word;
 }
 
 .mlp-doing-row .mlp-editor {
@@ -511,10 +1092,11 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  margin-left: 8px;
 }
 
-/* With a mouse, row actions wait for the pointer; on touch screens they always show. */
+/* With a mouse, the actions of a line wait for the pointer; on touch screens they always show. */
 @media (hover: hover) {
   .mlp-task .mlp-row-actions,
   .mlp-doing-row .mlp-row-actions,
@@ -538,7 +1120,9 @@
   display: block;
   max-width: 420px;
   margin: 4px 0 2px;
+  padding: 2px 8px;
   border-style: dashed;
+  font-size: 12.5px;
 }
 
 .mlp-adder:focus {
@@ -547,7 +1131,7 @@
 
 .mlp-ms .mlp-adder,
 .mlp-ms-add {
-  margin-left: 0;
+  margin-left: 18px;
 }
 
 .mlp-ms-add .mlp-editor {
@@ -562,6 +1146,7 @@
 
 .mlp-spin {
   flex-wrap: wrap;
+  gap: 0 8px;
 }
 
 /* Below this width the actions move under the text instead of squeezing it. */
@@ -569,83 +1154,75 @@
   flex: 1 1 200px;
 }
 
+.mlp-spin-mark {
+  width: 10px;
+}
+
 .mlp-spin[data-state="open"] .mlp-spin-mark {
-  color: var(--mlp-warning-text);
+  color: var(--sb-warn);
 }
 
 .mlp-spin-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px;
 }
 
 .mlp-clues {
   display: grid;
-  gap: 4px;
+  gap: 2px;
 }
 
 .mlp-clue {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 8px;
+  gap: 2px 10px;
+  font-size: 12.5px;
 }
 
 .mlp-detail-foot {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sb-line);
+}
+
+.mlp-detail-foot > .mlp-label {
+  color: var(--sb-accent);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+/* An expanded row's PRs and issues heading, with news not seen yet: the square before it. */
+.mlp-detail h3[data-news] {
   align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
 }
 
-.mlp-segmented {
+.mlp-clue-news {
   display: inline-flex;
-  overflow: hidden;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.15));
-  border-radius: 6px;
+  align-items: center;
+  gap: 6px;
 }
 
-.mlp-seg {
-  padding: 2px 10px;
-  border: 0;
-  background: transparent;
-  color: var(--cx-page-text, inherit);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.mlp-seg + .mlp-seg {
-  border-left: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.15));
-}
-
-.mlp-seg:hover {
-  background: color-mix(in srgb, var(--cx-page-text, #000) 6%, transparent);
-}
-
-.mlp-seg[aria-pressed="true"] {
-  background: var(--mlp-accent-text);
-  color: var(--mlp-on-strong);
-  cursor: default;
-}
-
-/* Buttons and fields -------------------------------------------------------------------------- */
+/* Buttons and fields ---------------------------------------------------------------------------- */
 
 .mlp-btn {
-  padding: 3px 12px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.15));
-  border-radius: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
   background: transparent;
-  color: var(--cx-page-text, inherit);
-  font-size: 12.5px;
+  color: var(--sb-fg);
+  font: 11.5px/1.4 var(--sb-mono);
   white-space: nowrap;
   cursor: pointer;
 }
 
+
 .mlp-btn:hover {
-  background: color-mix(in srgb, var(--cx-page-text, #000) 6%, transparent);
+  border-color: var(--sb-muted);
 }
 
 .mlp-btn:disabled {
@@ -654,66 +1231,66 @@
 }
 
 .mlp-btn-sm {
-  padding: 1px 9px;
-  font-size: 12px;
+  padding: 1px 6px;
 }
 
+/* A plain text action: in the highlight, like a link. */
 .mlp-quiet {
   border-color: transparent;
-  color: var(--cx-page-text-muted, #5f6670);
+  color: var(--sb-accent);
+}
+
+.mlp-quiet:hover {
+  border-color: transparent;
+  text-decoration: underline;
 }
 
 .mlp-primary {
-  border-color: var(--mlp-accent-text);
-  background: var(--mlp-accent-text);
-  color: var(--mlp-on-strong);
-}
-
-.mlp-primary:hover {
-  background: var(--mlp-accent-text);
-  filter: brightness(1.08);
+  border-color: var(--sb-accent);
+  color: var(--sb-accent);
 }
 
 .mlp-danger {
-  color: var(--mlp-danger-text);
+  color: var(--sb-danger);
 }
 
+/* A button waiting for its second click: framed in the danger colour, as flat as the rest. */
 .mlp-btn[data-confirm] {
-  border-color: var(--mlp-danger-text);
-  background: var(--mlp-danger-text);
-  color: var(--mlp-on-strong);
+  border-color: var(--sb-danger);
+  color: var(--sb-danger);
+  font-weight: 600;
 }
 
-.mlp-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--cx-page-text-muted, #5f6670);
-  cursor: pointer;
+/* In a row's details every button is a plain text action, in the highlight: no frame until it waits for a second click. */
+.mlp-detail .mlp-btn,
+.mlp-favorite-actions .mlp-btn {
+  border-color: transparent;
+  padding-right: 4px;
+  padding-left: 4px;
 }
 
-.mlp-icon:hover {
-  background: color-mix(in srgb, var(--cx-page-text, #000) 8%, transparent);
-  color: var(--cx-page-text, inherit);
+.mlp-detail .mlp-btn:not(.mlp-danger),
+.mlp-favorite-actions .mlp-btn:not(.mlp-danger) {
+  color: var(--sb-accent);
 }
 
-.mlp-icon svg {
-  width: 14px;
-  height: 14px;
+.mlp-detail .mlp-btn:hover,
+.mlp-favorite-actions .mlp-btn:hover {
+  border-color: transparent;
+  text-decoration: underline;
+}
+
+.mlp-detail .mlp-btn[data-confirm],
+.mlp-favorite-actions .mlp-btn[data-confirm] {
+  border-color: var(--sb-danger);
+  color: var(--sb-danger);
 }
 
 .mlp-link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--mlp-accent-text);
-  font-weight: 500;
+  color: var(--sb-accent);
   text-align: left;
   cursor: pointer;
 }
@@ -724,17 +1301,26 @@
 
 .mlp-input {
   width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.15));
-  border-radius: 6px;
-  background: var(--cx-page-bg, transparent);
-  color: var(--cx-page-text, inherit);
+  padding: 4px 8px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-field);
+  color: var(--sb-fg);
   font: inherit;
 }
 
+.mlp-input::placeholder {
+  color: var(--sb-muted);
+  opacity: 1;
+}
+
 .mlp-input:focus {
-  border-color: var(--cx-page-accent, #2563eb);
-  outline: none;
+  border-color: var(--sb-accent);
+}
+
+.mlp .mlp-input:focus-visible {
+  outline: 1px solid var(--sb-accent);
+  outline-offset: 0;
 }
 
 .mlp-actions {
@@ -742,92 +1328,195 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
-/* PRs and issues -------------------------------------------------------------------------------- */
+.mlp input[type="checkbox"],
+.mlp input[type="radio"] {
+  accent-color: var(--sb-accent);
+}
+
+.mlp-select {
+  max-width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-field);
+  color: var(--sb-fg);
+  font: inherit;
+}
+
+/* PRs and issues: one short sentence, groups and orders as mono toggles, hairline rows ------------ */
+
+/* While something holds that the user may want to know (the scan under way, gh not reachable): one line. */
+.mlp-refs-status {
+  margin: 0 0 8px;
+}
+
+.mlp-refs-toolbar {
+  margin: 2px 0 0;
+}
+
+.mlp-seg .mlp-pix,
+.mlp-detail h3 .mlp-pix {
+  align-self: center;
+}
+
+.mlp-seg[data-news] {
+  color: var(--sb-accent);
+}
+
+.mlp-sort-dir {
+  color: var(--sb-accent);
+}
 
 .mlp-refs-search {
   max-width: 420px;
   margin: 10px 0 8px;
 }
 
-.mlp-refs {
+.mlp-refs,
+.mlp-favorites {
   display: grid;
-  gap: 6px;
+  border-top: 1px solid var(--sb-line);
+}
+
+.mlp-refs > .mlp-muted,
+.mlp-favorites > .mlp-muted,
+.mlp-refs > .mlp-refs-found {
+  margin: 0;
+  padding: 10px 0;
+}
+
+.mlp-refs-heading {
+  margin: 12px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--sb-line);
 }
 
 .mlp-ref {
-  padding: 8px 12px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--cx-page-radius, 10px);
-  background: var(--cx-page-surface, transparent);
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--sb-line);
 }
 
-.mlp-ref[data-unseen] {
-  border-color: var(--cx-page-accent, #2563eb);
-  box-shadow: inset 3px 0 0 var(--cx-page-accent, #2563eb);
-}
-
+/* First line: #number, the title (two lines at most), the kind, the state; "Go" at the right of every row. */
 .mlp-ref-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 10px;
+}
+
+.mlp-ref-head .mlp-glyph {
+  width: 6px;
+  align-self: center;
+}
+
+.mlp-ref-head > .mlp-go {
+  flex: none;
+  align-self: flex-start;
+}
+
+.mlp-ref-head > .mlp-ref-kind,
+.mlp-ref-head > .mlp-ref-state {
+  flex: none;
+}
+
+.mlp-ref-head > .mlp-spacer {
+  flex: 1 0 0;
 }
 
 .mlp-ref-link {
-  color: var(--cx-page-text, inherit);
-  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--sb-fg);
   text-decoration: none;
+}
+
+.mlp-ref .mlp-ref-link {
+  flex: 0 1 auto;
+}
+
+.mlp-ref-num {
+  flex: none;
+  color: var(--sb-accent);
+  font: 12px/1.5 var(--sb-mono);
+}
+
+.mlp-ref-title {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   word-break: break-word;
 }
 
-.mlp-ref-link:hover {
-  color: var(--mlp-accent-text);
+.mlp-ref-link:hover .mlp-ref-title {
   text-decoration: underline;
 }
 
-.mlp-ref-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  margin-top: 4px;
-}
-
-.mlp-news {
-  color: var(--mlp-accent-text);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mlp-asked {
-  margin-top: 4px;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 12.5px;
+.mlp-clue .mlp-ref-link {
+  display: inline;
+  color: var(--sb-accent);
+  font-weight: 400;
   word-break: break-word;
 }
 
-/* Favorites ------------------------------------------------------------------------------------ */
-
-.mlp-favorites {
-  display: grid;
-  gap: 8px;
+.mlp-clue .mlp-ref-link:hover {
+  text-decoration: underline;
 }
 
+/* An item whose state GitHub has not confirmed yet: the word in grey. */
+.mlp-badge[data-ref-state="closed"] {
+  color: var(--sb-danger);
+}
+
+/* Second line, meta: the repository, and 来源对话「…」第 N 轮 as the way to the conversation. */
+.mlp-ref-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin-top: 2px;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+.mlp-ref-meta .mlp-meta {
+  font: inherit;
+}
+
+.mlp-ref-from {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.mlp-from-link {
+  font: 500 12px/1.5 var(--sb-sans);
+  word-break: break-word;
+}
+
+.mlp-news {
+  color: var(--sb-accent);
+}
+
+/* Favorites: hairline rows; a saved reply keeps its Markdown ------------------------------------- */
+
 .mlp-favorite {
-  padding: 10px 12px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--cx-page-radius, 10px);
-  background: var(--cx-page-surface, transparent);
-  box-shadow: inset 3px 0 0 #f5c518;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--sb-line);
 }
 
 .mlp-favorite-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 4px 10px;
 }
 
@@ -839,9 +1528,9 @@
 }
 
 .mlp-favorite-text {
-  margin-top: 8px;
-  color: var(--cx-page-text, inherit);
-  font-size: 13.5px;
+  margin-top: 6px;
+  color: var(--sb-fg);
+  font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -860,6 +1549,17 @@
 
 .mlp-md > :first-child {
   margin-top: 0;
+}
+
+.mlp-md h1,
+.mlp-md h2,
+.mlp-md h3,
+.mlp-md h4,
+.mlp-md h5,
+.mlp-md h6 {
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
 .mlp-md p,
@@ -885,10 +1585,10 @@
 
 .mlp-md-code,
 .mlp-md-pre {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  border-radius: 3px;
+  background: var(--sb-page);
+  font-family: var(--sb-mono);
   font-size: 12px;
-  background: var(--cx-page-code-bg, rgba(127, 127, 127, 0.12));
-  border-radius: 4px;
 }
 
 .mlp-md-code {
@@ -898,13 +1598,14 @@
 .mlp-md-pre {
   padding: 8px 10px;
   overflow-x: auto;
+  border: 1px solid var(--sb-line);
   white-space: pre;
 }
 
 .mlp-md-quote {
   padding-left: 10px;
-  border-left: 3px solid var(--cx-page-border, rgba(0, 0, 0, 0.16));
-  color: var(--cx-page-text-muted, #5f6670);
+  border-left: 2px solid var(--sb-line);
+  color: var(--sb-muted);
 }
 
 .mlp-md-table {
@@ -919,18 +1620,18 @@
 .mlp-md-table th,
 .mlp-md-table td {
   padding: 3px 8px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
+  border: 1px solid var(--sb-line);
   text-align: left;
   vertical-align: top;
 }
 
 .mlp-md-rule {
   border: 0;
-  border-top: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
+  border-top: 1px solid var(--sb-line);
 }
 
 .mlp-md a {
-  color: var(--mlp-accent-text);
+  color: var(--sb-accent);
 }
 
 .mlp-favorite .mlp-more {
@@ -938,33 +1639,53 @@
 }
 
 .mlp-favorite-actions {
-  margin-top: 8px;
+  gap: 2px;
+  margin-top: 6px;
 }
 
-/* Agent integration --------------------------------------------------------------------------- */
+/* Settings: the agent integration, the options, the files of child conversations ----------------- */
+
+.mlp-section + .mlp-section {
+  margin-top: 26px;
+}
+
+.mlp-migrated {
+  margin-top: 16px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--sb-accent);
+}
 
 .mlp-integration {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--cx-page-radius, 10px);
-  background: var(--cx-page-surface, transparent);
+  gap: 6px 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--sb-line);
+}
+
+.mlp-integrations > h2 + .mlp-integration {
+  border-top: 1px solid var(--sb-line);
+}
+
+.mlp-integration strong {
+  font-weight: 600;
+}
+
+.mlp-integration .mlp-meta {
+  word-break: break-all;
 }
 
 .mlp-preview {
-  margin: 8px 0 12px;
+  margin: 10px 0 12px;
   padding: 10px 12px;
-  border: 1px dashed var(--cx-page-border, rgba(0, 0, 0, 0.2));
-  border-radius: var(--cx-page-radius, 10px);
+  border: 1px solid var(--sb-line);
+  border-left: 2px solid var(--sb-accent);
 }
 
 .mlp-preview-title {
   margin-bottom: 6px;
-  font-weight: 600;
+  font: 600 12px/1.5 var(--sb-mono);
   word-break: break-all;
 }
 
@@ -973,350 +1694,210 @@
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--cx-page-text, #000) 6%, transparent);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.5;
+  border: 1px solid var(--sb-line);
+  background: var(--sb-page);
+  font: 12px/1.5 var(--sb-mono);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-/* Settings ------------------------------------------------------------------------------------ */
-
 .mlp-field {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .mlp-field > .mlp-label {
   margin-bottom: 4px;
 }
 
+.mlp-field > .mlp-meta {
+  margin-top: 4px;
+}
+
 /* The choices of one setting, named by their legend. */
 .mlp-fieldset {
   min-width: 0;
+  margin: 0 0 12px;
   padding: 0;
   border: 0;
 }
 
 .mlp-fieldset > legend {
+  margin-bottom: 4px;
   padding: 0;
 }
 
 .mlp-choices {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 4px 16px;
 }
 
 .mlp-choice {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 8px;
   cursor: pointer;
 }
 
-/* Narrow pages (Web on a phone) ----------------------------------------------------------------- */
-
-@media (max-width: 560px) {
-  .mlp {
-    padding: 14px 12px 32px;
-  }
-
-  .mlp-detail {
-    margin-left: 8px;
-    margin-right: 4px;
-  }
-
-  .mlp-children {
-    margin-left: 8px;
-    padding-left: 8px;
-  }
+.mlp-attachments-usage {
+  font: 12px/1.5 var(--sb-mono);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .mlp-row,
-  .mlp-row-chevron svg {
-    transition: none;
-  }
+/* The look: four swatches for the highlight colour, and the glass ---------------------------------- */
+
+.mlp-look {
+  margin: 0 0 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--sb-line);
 }
 
-/* Model summaries ------------------------------------------------------------------------- */
+.mlp-look-title {
+  margin: 0 0 8px;
+}
+
+.mlp-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* A swatch: its colour (the highlight over its fill) and its name, framed by a hairline; the chosen one in its own colour. */
+.mlp-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-field);
+  color: var(--sb-fg);
+  font: 12px/1.5 var(--sb-mono);
+  cursor: pointer;
+}
+
+.mlp-swatch:hover {
+  border-color: var(--sb-muted);
+}
+
+.mlp-swatch[aria-checked="true"] {
+  border-color: var(--sb-accent);
+  color: var(--sb-accent);
+  cursor: default;
+}
+
+.mlp-swatch[aria-checked="true"]::after {
+  content: "✓" / "";
+}
+
+.mlp-swatch-chip {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(135deg, var(--swatch) 50%, var(--swatch-fill) 50%);
+}
+
+/* Model summaries --------------------------------------------------------------------------------- */
 
 .mlp-summarizer {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  margin: -4px 0 10px;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 4px 0 8px;
+}
+
+.mlp-settings .mlp-summarizer {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sb-line);
 }
 
 .mlp-pinned {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  margin: 4px 0 6px;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 4px 0;
 }
 
 .mlp-error-text {
-  color: var(--mlp-danger-text);
+  color: var(--sb-danger);
 }
 
-.mlp-select {
-  max-width: 100%;
-  padding: 4px 6px;
-  border: 1px solid var(--cx-page-border, rgba(127, 127, 127, 0.3));
-  border-radius: 6px;
-  background: var(--cx-page-surface, transparent);
-  color: inherit;
-  font: inherit;
+/* Narrow pages (Web on a phone): the row keeps its title, progress and age --------------------- */
+
+@media (max-width: 640px) {
+  .mlp {
+    padding: 14px 12px 28px;
+  }
+
+  .mlp-row {
+    grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  }
+
+  .mlp-row > .mlp-row-current,
+  .mlp-row > .mlp-bar {
+    display: none;
+  }
+
+  .mlp-row > .mlp-row-progress {
+    grid-column: 3;
+  }
+
+  .mlp-row > .mlp-row-time {
+    grid-column: 4;
+  }
+
+  .mlp-need {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+  }
+
+  .mlp-need > .mlp-why {
+    grid-row: 2;
+    grid-column: 2 / 4;
+  }
+
+  .mlp-need > .mlp-row-time {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  /* On the second line, under the age; what they would cover makes way. */
+  .mlp-row-open,
+  .mlp-need-actions {
+    top: auto;
+    right: 6px;
+    bottom: 5px;
+    transform: none;
+  }
+
+  .mlp-row:is(:hover, :focus-within, [data-cursor]) > :is(.mlp-row-progress, .mlp-row-time) {
+    visibility: hidden;
+  }
+
+  .mlp-need:is(:hover, :focus-within, [data-cursor]) > .mlp-why {
+    padding-right: 130px;
+  }
+
+  .mlp-detail {
+    margin-left: 8px;
+  }
+
+  .mlp-children {
+    margin-left: 6px;
+  }
 }
 
-/* Compact overview (0.5): tabs, status segments, one line per conversation -------------------- */
+/* Under reduced motion the dot matrix stands still, three dots lit; nothing else on the page moves. */
+@media (prefers-reduced-motion: reduce) {
+  .mlp-dots > i {
+    animation: none;
+  }
 
-/* The host shows the page's name already; the heading stays for screen readers only. */
-.mlp-header {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-.mlp-tabs {
-  display: flex;
-  gap: 2px;
-  margin: 6px 0 14px;
-  border-bottom: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-}
-
-.mlp-tab {
-  margin-bottom: -1px;
-  padding: 8px 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--cx-page-text-muted, #5f6670);
-  font: inherit;
-  font-size: 13.5px;
-  cursor: pointer;
-}
-
-.mlp-tab:hover {
-  color: var(--cx-page-text, inherit);
-}
-
-.mlp-tab[aria-selected="true"] {
-  border-bottom-color: var(--cx-page-accent, #2563eb);
-  color: var(--cx-page-text, inherit);
-  font-weight: 600;
-}
-
-.mlp-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.mlp-toolbar .mlp-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-}
-
-.mlp-seg-count {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-
-.mlp-seg[aria-pressed="true"] .mlp-seg-count {
-  opacity: 1;
-}
-
-.mlp-bucket + .mlp-bucket {
-  margin-top: 14px;
-}
-
-.mlp-bucket-title {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0 0 5px 4px;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mlp-bucket-count {
-  font-weight: 400;
-}
-
-/* One list with hairlines, instead of a box around every conversation. */
-.mlp-conversations .mlp-tree {
-  display: block;
-  overflow: hidden;
-  border: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--cx-page-radius, 10px);
-  background: var(--cx-page-surface, transparent);
-}
-
-.mlp-conversations .mlp-tree > .mlp-node {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.mlp-conversations .mlp-tree > .mlp-node + .mlp-node {
-  border-top: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.08));
-}
-
-.mlp-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 0 8px 0 12px;
-  cursor: pointer;
-  transition: background-color 0.2s;
-}
-
-.mlp-row:hover {
-  background: color-mix(in srgb, var(--cx-page-text, #000) 4%, transparent);
-}
-
-/* The title is the button that opens the details; the rest of the line is plain text beside it. */
-.mlp-row-toggle {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  align-self: stretch;
-  gap: 8px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.mlp-row-toggle:focus-visible {
-  outline: 2px solid var(--cx-page-accent, #2563eb);
-  outline-offset: -2px;
-}
-
-.mlp-node[data-expanded] > .mlp-row {
-  background: color-mix(in srgb, var(--cx-page-accent, #2563eb) 7%, transparent);
-}
-
-.mlp-node[data-flash] > .mlp-row {
-  background: color-mix(in srgb, var(--cx-page-accent, #2563eb) 16%, transparent);
-}
-
-.mlp-row-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mlp-row-current {
-  flex: 0 1 30%;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 12.5px;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mlp-row-progress,
-.mlp-row-time {
-  flex: none;
-  color: var(--cx-page-text-muted, #5f6670);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.mlp-row-time {
-  min-width: 56px;
-  text-align: right;
-}
-
-.mlp-row-open {
-  flex: none;
-  visibility: hidden;
-}
-
-.mlp-row:hover .mlp-row-open,
-.mlp-row:focus-within .mlp-row-open {
-  visibility: visible;
-}
-
-.mlp-row-chevron {
-  display: inline-flex;
-  flex: none;
-  color: var(--cx-page-text-muted, #5f6670);
-}
-
-.mlp-row-chevron svg {
-  width: 14px;
-  height: 14px;
-  transform: rotate(-90deg);
-  transition: transform 0.15s;
-}
-
-.mlp-node[data-expanded] > .mlp-row .mlp-row-chevron svg {
-  transform: none;
-}
-
-.mlp-row .mlp-status {
-  margin-top: 0;
-}
-
-.mlp-children-toggle {
-  display: block;
-  margin: -2px 0 6px 30px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--cx-page-text-muted, #5f6670);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.mlp-children-toggle::before {
-  content: "└ ";
-}
-
-.mlp-children-toggle:hover {
-  color: var(--mlp-accent-text);
-}
-
-.mlp-conversations .mlp-children {
-  margin: 0 0 6px 26px;
-  padding-left: 6px;
-  border-left: 1px solid var(--cx-page-border, rgba(0, 0, 0, 0.12));
-}
-
-.mlp-children > .mlp-node > .mlp-row {
-  min-height: 30px;
-}
-
-.mlp-oneline {
-  overflow: hidden;
-  font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  .mlp-dots > i:nth-child(4n + 1) {
+    background-color: currentColor;
+    opacity: 1;
+  }
 }

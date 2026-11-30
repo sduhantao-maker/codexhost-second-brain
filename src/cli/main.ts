@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ExternalApi } from "../node/external-api.js";
 import { ATTACH_MAX_FILE_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, formatSize } from "../core/attachments.js";
+import { withoutChildWrapper } from "../core/child-wrapper.js";
 import { currentMilestone, V2_LIMITS, type ConversationStatus, type StateV2 } from "../core/conversation.js";
 import {
   addMilestone,
@@ -42,8 +43,9 @@ import { conversationView, type ConversationView, type DraftFacts, type ViewSour
 import { addFavorite, flatten, lastReply, locatePassage, removeFavorite, searchFavorites, type NewFavorite } from "../core/favorites.js";
 import { DEFAULT_SETTINGS, isErrorCode, isThreadId, localeOf, MainlineError, type ErrorCode, type Locale, type Settings } from "../core/model.js";
 import { agentContextV2, agentRulesV2, nextContext, statusLineV2, type ContextPrint, type ProtocolV2Options } from "../core/protocol-v2.js";
-import { addMention, extractLinks, refView, setNote, type RefIndex } from "../core/refs.js";
+import { addMention, extractLinks, firstRequestOf, refView, setNote, type RefIndex } from "../core/refs.js";
 import { searchConversations } from "../core/search.js";
+import { shownTagsOf } from "../core/tags.js";
 import { fingerprint, pruneSeen, readSeen, writeSeen, type ContextChannel } from "../node/context-record.js";
 import { spawnChild, type DelegationApi } from "../node/delegate.js";
 import { favoritesPaths, readFavorites, updateFavorites } from "../node/favorites-store.js";
@@ -230,7 +232,13 @@ const EN_ERRORS: Record<ErrorCode, (message: string) => string> = {
 const zh = {
   created: (title: string, milestones: number) => `✓ 主线：「${title}」${milestones ? `，${milestones} 个里程碑` : ""}`,
   title: (title: string) => `✓ 主线标题：「${title}」`,
-  tags: (tags: string[]) => (tags.length ? `✓ 标签：${tags.map((tag) => `#${tag}`).join(" ")}` : "✓ 已清空标签"),
+  tags: (shown: string[], hidden: string[]) => {
+    if (!shown.length && !hidden.length) return "✓ 已清空标签";
+    const rule = "（只显示别的对话也在用、标题里没有的，最多两个）";
+    if (!hidden.length) return `✓ 标签：${shown.map((tag) => `#${tag}`).join(" ")}`;
+    if (!shown.length) return `✓ 标签已保存，只用于查找：${hidden.join("、")}${rule}`;
+    return `✓ 标签：${shown.map((tag) => `#${tag}`).join(" ")}；其余只用于查找：${hidden.join("、")}${rule}`;
+  },
   planned: (titles: string[]) => (titles.length ? `✓ 新增里程碑：${titles.join(" → ")}` : "没有新增里程碑（都已存在）"),
   reached: (title: string, next?: string) => `✓ 达成里程碑「${title}」${next ? `，下一阶段「${next}」` : "，没有后续阶段了"}`,
   milestone: (what: string, title: string) => `✓ 里程碑${what}：「${title}」`,
@@ -285,7 +293,13 @@ const zh = {
 const en: typeof zh = {
   created: (title, milestones) => `✓ Mainline: "${title}"${milestones ? `, ${milestones} milestones` : ""}`,
   title: (title) => `✓ Title: "${title}"`,
-  tags: (tags) => (tags.length ? `✓ Tags: ${tags.map((tag) => `#${tag}`).join(" ")}` : "✓ Tags cleared"),
+  tags: (shown, hidden) => {
+    if (!shown.length && !hidden.length) return "✓ Tags cleared";
+    const rule = " (only tags other conversations use too and the title does not say are shown, two at most)";
+    if (!hidden.length) return `✓ Tags: ${shown.map((tag) => `#${tag}`).join(" ")}`;
+    if (!shown.length) return `✓ Tags saved for search only: ${hidden.join(", ")}${rule}`;
+    return `✓ Tags: ${shown.map((tag) => `#${tag}`).join(" ")}; for search only: ${hidden.join(", ")}${rule}`;
+  },
   planned: (titles) => (titles.length ? `✓ Milestones added: ${titles.join(" → ")}` : "No milestones added (they exist already)"),
   reached: (title, next) => `✓ Reached "${title}"${next ? `; next stage "${next}"` : "; no further stages"}`,
   milestone: (what, title) => `✓ Milestone ${what}: "${title}"`,
@@ -335,6 +349,11 @@ const en: typeof zh = {
   },
 };
 
+/** What setting tags says: the tags that show as #tags, then the others, kept for search only. */
+function tagsLine(t: typeof zh, tags: readonly string[], shown: readonly string[]): string {
+  return t.tags([...shown], tags.filter((tag) => !shown.includes(tag)));
+}
+
 /**
  * What the command line prints for an error, by its code, in the conversation's language. Telling
  * an agent there is no mainline depends on whether a model keeps the mainlines (`summaries`) and on
@@ -351,7 +370,11 @@ const USAGE = `mainline ${VERSION} — keep this conversation on its mainline (c
   mainline new "<title>" [--tags "a,b"] [--plan "m1|m2"]
                                          Create the mainline (or refine it)
   mainline title "<title>"               Make the title more specific
-  mainline tags "a,b,c" | tags add <t…> | tags remove <t…>
+  mainline tags "a,b" | tags add <t…> | tags remove <t…>
+                                         Set the tags: 0–2 facets other conversations use too (project
+                                         or repository, kind of work), never words of the title,
+                                         numbers, versions or state words. Only tags another
+                                         conversation shares are shown; mainline find finds every one
   mainline plan "m1|m2"                  Add planned milestones (stage results)
   mainline reach [<milestone>]           Mark the current (or given) milestone reached
   mainline milestone add|rename|remove|focus …
@@ -476,11 +499,13 @@ async function leanContext(
 
 /**
  * A conversation without a mainline gets its draft as one once work is recorded in it, as the
- * backend does for a spin-off: the conversation's title (else what started it) and the draft's tags.
+ * backend does for a spin-off: the conversation's title (else what started it, else `fallback`: the
+ * latest request or the text given) and the draft's tags. A request counts without the extension's
+ * lines around a child conversation's problem.
  */
 function draftSeed(state: StateV2, index: RefIndex, threadId: string, fallback?: string): { title: string; tags: string[] } {
   const record = index.threads[threadId];
-  const title = record?.title?.trim() || record?.firstPrompt?.trim() || fallback || `#${threadId.slice(0, 8)}`;
+  const title = record?.title?.trim() || firstRequestOf(record)?.trim() || (fallback && withoutChildWrapper(fallback).trim()) || `#${threadId.slice(0, 8)}`;
   return { title, tags: conversationView(threadId, offlineSources(state, index)).tags };
 }
 
@@ -511,10 +536,11 @@ export function offlineSources(state: StateV2, index: RefIndex): ViewSources {
     draftOf: (threadId): DraftFacts | undefined => {
       const record = index.threads[threadId];
       if (!record) return undefined;
+      const firstPrompt = firstRequestOf(record);
       return {
         refs: refsOf(threadId),
         ...(record.title ? { title: record.title } : {}),
-        ...(record.firstPrompt ? { firstPrompt: record.firstPrompt } : {}),
+        ...(firstPrompt ? { firstPrompt } : {}),
         ...(record.cwd ? { workspace: path.basename(record.cwd) } : {}),
       };
     },
@@ -669,11 +695,12 @@ async function execute(
       const threadId = thread();
       const title = textOf(rest, "title");
       const milestones = flags.plan ? splitPlan([flags.plan]) : [];
-      const { result } = await update((draft, ctx) =>
+      const { result, state: next } = await update((draft, ctx) =>
         createConversation(draft, threadId, { title, ...(flags.tags !== undefined ? { tags: flags.tags } : {}), milestones }, ctx),
       );
-      const lines = [t.created(result.title, result.milestones.length), ...(result.tags.length ? [t.tags(result.tags)] : [])];
-      return reply(lines.join("\n"), { ok: true, conversation: result });
+      const shown = shownTagsOf(result, next.conversations);
+      const lines = [t.created(result.title, result.milestones.length), ...(result.tags.length ? [tagsLine(t, result.tags, shown)] : [])];
+      return reply(lines.join("\n"), { ok: true, conversation: result, shownTags: shown });
     }
     case "title": {
       const threadId = thread();
@@ -689,8 +716,9 @@ async function execute(
         else if (mode === "remove") removeTags(draft, threadId, values, ctx);
         else setTags(draft, threadId, rest.join(","), ctx);
       });
-      const tags = next.conversations[threadId]!.tags;
-      return reply(t.tags(tags), { ok: true, tags });
+      const conversation = next.conversations[threadId]!;
+      const shown = shownTagsOf(conversation, next.conversations);
+      return reply(tagsLine(t, conversation.tags, shown), { ok: true, tags: conversation.tags, shownTags: shown });
     }
     case "plan": {
       const threadId = thread();
@@ -852,7 +880,8 @@ async function execute(
             .slice(0, 4)
             .map((ref) => t.refWord(ref.kind, ref.number, ref.state, ref.title));
           return [
-            t.found(item.title, item.tags, item.draft),
+            // The tags worth showing; a hidden tag that matched is named in the "matched" line.
+            t.found(item.title, item.shownTags ?? [], item.draft),
             t.foundWhere(item.threadId, item.progress.total ? `${item.progress.done}/${item.progress.total}` : "", item.current),
             t.foundWhy(t.field[item.match.field] ?? item.match.field, item.match.text),
             ...(refs.length ? [t.foundRefs(refs.join(" · "))] : []),

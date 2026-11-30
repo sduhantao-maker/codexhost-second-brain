@@ -26,9 +26,10 @@ import type { StateV2 } from "../core/conversation.js";
 import { applySummary, hasRoomForMainline, includeInSummaries, isExcluded, MAX_CONVERSATIONS, noteHosts, type SummaryInput } from "../core/conversation-ops.js";
 import { shortHost } from "../core/hosts.js";
 import { MainlineError, requestOf, summaryEngineFor, type Settings } from "../core/model.js";
-import type { RefIndex } from "../core/refs.js";
-import type { SummarizerStatus } from "../core/rpc.js";
+import { firstRequestOf, type RefIndex } from "../core/refs.js";
+import { SUMMARIZING_LISTED, type SummarizerStatus } from "../core/rpc.js";
 import { readSummary, SUMMARY_SCHEMA, SUMMARY_SYSTEM, summaryPrompt, type SummaryTurn } from "../core/summary-prompt.js";
+import { shownTagsOf, tagVocabulary } from "../core/tags.js";
 import { updateState, type StorePaths } from "../node/store.js";
 import {
   autoCalls,
@@ -251,6 +252,7 @@ export class Summarizer {
     return {
       running: this.#running.size,
       queued: this.#queue.length,
+      ...(this.#running.size ? { summarizing: [...this.#running.keys()].slice(0, SUMMARIZING_LISTED) } : {}),
       today: { count: autoCalls(calls), limit: DAILY_LIMIT, calls },
       ...(this.#backfill ? { backfill: this.#progressOf(this.#backfill) } : {}),
       ...(!this.#backfill && this.#toBackfill !== undefined ? { toBackfill: this.#toBackfill } : {}),
@@ -586,6 +588,21 @@ export class Summarizer {
     return agent === undefined || summaryEngineFor(settings, agent || undefined) !== undefined;
   }
 
+  /**
+   * The tags offered for reuse to the model summarizing `threadId` (`tagVocabulary`): those of the
+   * other conversations the settings send to this same model, so that no tag reaches a provider
+   * that does not get its conversation anyway; none of a conversation whose agent is not known to
+   * go there, nor of a mainline the user deleted.
+   */
+  #vocabulary(state: StateV2, index: RefIndex, settings: Settings, engine: Engine, threadId: string): string[] {
+    const sameModel = Object.values(state.conversations).filter((conversation) => {
+      if (conversation.threadId === threadId || isExcluded(state, conversation.threadId)) return false;
+      const agent = this.#agents.get(conversation.threadId) ?? index.threads[conversation.threadId]?.harnessId;
+      return summaryEngineFor(settings, agent || undefined) === engine;
+    });
+    return tagVocabulary(sameModel);
+  }
+
   /** The remote host a job's conversation runs on, when it is on another computer. */
   #hostOf(job: Job): string | undefined {
     return job.hostId ?? this.#deps.remote?.hostOf(job.threadId);
@@ -665,14 +682,18 @@ export class Summarizer {
     const index = await this.#deps.index();
     const current = state.conversations[job.threadId];
     const record = index.threads[job.threadId];
+    const firstPrompt = firstRequestOf(record);
     const prompt = summaryPrompt({
       ...(thread.title ? { threadTitle: thread.title } : {}),
-      ...(current ? { current } : {}),
-      ...(record?.firstPrompt ? { firstPrompt: record.firstPrompt } : {}),
+      // With the tags it shows: one-off tags of earlier summaries are not offered to keep.
+      ...(current ? { current: { ...current, tags: shownTagsOf(current, state.conversations) } } : {}),
+      vocabulary: this.#vocabulary(state, index, settings, engine, job.threadId),
+      ...(firstPrompt ? { firstPrompt } : {}),
       totalTurns: latest.totalTurns,
       turns: turns.map((turn): SummaryTurn => ({
         turn: turn.turnNumber,
-        // What the user asked, without the list of attached files (names and paths) before it.
+        // What the user asked, without the list of attached files (names and paths) before it, nor
+        // the extension's lines around a child conversation's problem.
         user: turn.messages
           .filter(({ role }) => role === "user")
           .map(({ text }) => requestOf(text))

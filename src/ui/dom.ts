@@ -3,9 +3,10 @@
 export type Child = Node | string | null | undefined | false;
 
 export interface Props {
-  class?: string;
-  text?: string;
-  title?: string;
+  /** Left out when undefined, like an empty title. */
+  class?: string | undefined;
+  text?: string | undefined;
+  title?: string | undefined;
   attrs?: Record<string, string | undefined>;
   on?: Partial<Record<keyof HTMLElementEventMap, (event: Event) => void>>;
 }

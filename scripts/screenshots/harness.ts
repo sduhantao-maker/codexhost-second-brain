@@ -5,15 +5,26 @@
  * the overview page (`mount`), and on the "web" surface the sidebar hover card (`startHover`) and
  * the ★ Save button (`startFavorites`), driven by the real controller and web adapter.
  *
- * The "summary" scene is not for the README: it shows "🔔 N" (news whose conversation has no row in
+ * The "summary" scene is not for the README: it shows "■ N" (news whose conversation has no row in
  * sight) at the top of a mock codexhost Web sidebar and of a mock Codex Desktop sidebar, through the
  * real Web and Desktop adapters, so that one can check by eye that it covers none of the host's text
- * or buttons.
+ * or buttons. The "row" scene hovers a row of those mocks, card open, to check that nothing of the
+ * extension sits on the row itself. The "card" scene shows the hover card in one of its states
+ * (CardScene), each made from the demo data by `cardInvoke`; both are checks, not README images.
+ *
+ * Every scene can take a highlight colour (`accent`) and the glass on or off (`glass`), handed to
+ * the extension the way codexhost does: in the settings of the snapshot, and in the page's storage.
+ * `backdrop` puts a made-up wallpaper behind a translucent host, as codexhost shows a picture set by
+ * the user ("wallpaper"), or a dark busy one for the worst case behind the glass ("busy"). The
+ * "sheet" scene lays images already drawn side by side with their captions.
  *
  * scripts/screenshots/run.mjs bundles this file, opens it in headless Chrome with a scene in
  * `window.__SCENE__`, and calls `__finish()` once the scene is ready to learn what to capture.
  */
-import type { Locale } from "../../src/core/model.js";
+import type { ConversationView } from "../../src/core/conversation-view.js";
+import { webSessionId } from "../../src/core/hosts.js";
+import type { Accent, Locale } from "../../src/core/model.js";
+import type { SnapshotResultV2 } from "../../src/core/rpc.js";
 import { createDesktopAdapter } from "../../src/desktop/adapter.js";
 import type { DesktopApi, DesktopSidebarRow, PageApi, StorageApi, WebApi } from "../../src/host/types.js";
 import { mount } from "../../src/page/index.js";
@@ -24,20 +35,89 @@ import { createWebAdapter } from "../../src/web/adapter.js";
 import { demoBackend } from "./backend.js";
 import { demo, IDS, type Demo } from "./demo.js";
 
+/**
+ * The states of the hover card the "card" scene shows. "lit": unseen news, PRs and issues opened;
+ * "long": long text in every row of the glance; "long-open": the same with the request opened in
+ * full; "tags": two long tags in the footer; "narrow": a window so narrow the card shrinks.
+ */
+export type CardScene =
+  | "typical"
+  | "news"
+  | "lit"
+  | "spinoff"
+  | "milestones"
+  | "milestones30"
+  | "children"
+  | "refs"
+  | "draft"
+  | "remote"
+  | "summarizing"
+  | "failed"
+  | "error"
+  | "compose"
+  | "long"
+  | "long-open"
+  | "tags"
+  | "narrow";
+
 export interface Scene {
-  scene: "hover" | "save" | "overview" | "summary";
+  scene: "hover" | "save" | "overview" | "summary" | "card" | "row" | "capsule" | "sheet";
+  /** The card scene's state. */
+  card?: CardScene;
   locale: Locale;
   scheme: "light" | "dark";
   /** The overview's tab. */
   tab?: "conversations" | "favorites" | "refs";
-  /** The summary scene: whose sidebar is mocked, and whether the summary's list is open. */
+  /**
+   * A check of the overview page rather than a README image (written to dist/screenshots): "Needs
+   * you" with the cursor on its first row, a row opened, the list by project, no conversations, a
+   * search with no result, Favorites, PRs and issues with news, the top of Settings, and the agent
+   * integration with a change shown.
+   */
+  check?: PageCheck;
+  /** The image's width in CSS pixels, when it is not the README's. */
+  width?: number;
+  /** The summary and row scenes: whose sidebar is mocked; and whether the summary's list is open. */
   surface?: "web" | "desktop";
   list?: boolean;
   /** The time the demo data is relative to. */
   now: number;
   /** The extension's icon, as a data URL, for the overview page's tab. */
   icon?: string;
+  /** The highlight colour chosen in the settings; the default when missing. */
+  accent?: Accent;
+  /** The glass turned off in the settings. */
+  glass?: boolean;
+  /** A made-up wallpaper behind a translucent host. */
+  backdrop?: "wallpaper" | "busy";
+  /** Capture only the hover card, with a little room around it (for sheets). */
+  crop?: "card";
+  /** The "sheet" scene: a title, and images already drawn (data URLs) in rows, with their captions. */
+  sheet?: { title: string; columns: number; images: Array<{ src: string; caption: string }> };
 }
+
+export type PageCheck =
+  | "needs"
+  | "expanded"
+  | "project"
+  | "empty"
+  | "noresult"
+  | "favorites"
+  | "prs"
+  | "settings"
+  | "agents"
+  | "prs-top"
+  | "prs-open"
+  | "prs-merged"
+  | "prs-closed"
+  | "prs-unknown"
+  | "prs-all"
+  | "prs-number-down"
+  | "prs-number-up"
+  | "prs-search"
+  | "prs-long"
+  | "prs-long-open"
+  | "prs-gh";
 
 export interface Rect {
   x: number;
@@ -61,7 +141,107 @@ declare global {
 const SVG = "http://www.w3.org/2000/svg";
 const scene = window.__SCENE__;
 const data: Demo = demo(scene.locale, scene.now);
-const invoke = demoBackend(data);
+/** A made-up remote host, for the card of a conversation on another computer. */
+const REMOTE_HOST = "remote-peer:demo-build-01";
+/** The look the scene asks for, as the user would set it. */
+const look = { ...(scene.accent ? { accent: scene.accent } : {}), ...(scene.glass === false ? { glass: false } : {}) };
+const invoke = withLook(cardInvoke(demoBackend(data), scene.card));
+
+/** The demo backend with the scene's look in the settings each snapshot carries. */
+function withLook(base: (method: string, params?: unknown) => Promise<unknown>): (method: string, params?: unknown) => Promise<unknown> {
+  return async (method, params) => {
+    const answer = await base(method, params);
+    if (method !== "snapshot") return answer;
+    const snapshot = answer as SnapshotResultV2;
+    return snapshot.settings ? { ...snapshot, settings: { ...snapshot.settings, ...look } } : snapshot;
+  };
+}
+
+/**
+ * The demo backend as the card scene needs it: the login conversation (the row the pointer rests
+ * on) changed to show the state asked for. Its views come from the real `conversationView`, shown
+ * tags (`shownTags`) included.
+ */
+function cardInvoke(base: (method: string, params?: unknown) => Promise<unknown>, card: CardScene | undefined): (method: string, params?: unknown) => Promise<unknown> {
+  const zh = scene.locale === "zh-CN";
+  // The states that show the login conversation's unseen PR news; the others have seen it.
+  const news = card === "news" || card === "spinoff" || card === "lit";
+  return async (method, params) => {
+    const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
+    if (method === "conversation" && threadId === IDS.login && card === "error") throw new Error("Extension backend could not complete the call");
+    const answer = await base(method, params);
+    // The capsule over the conversation, which is off by default.
+    if (method === "snapshot" && scene.scene === "capsule") {
+      const snapshot = answer as SnapshotResultV2;
+      return snapshot.settings ? { ...snapshot, settings: { ...snapshot.settings, showCapsule: true } } : snapshot;
+    }
+    if (method === "snapshot" && card && !news) {
+      // The login conversation's PR news seen already: the card shows none, other rows keep theirs.
+      const snapshot = answer as SnapshotResultV2;
+      if (snapshot.alerts) return { ...snapshot, alerts: snapshot.alerts.filter((ref) => ref.origin?.threadId !== IDS.login) };
+      return snapshot;
+    }
+    if (method !== "conversation") return answer;
+    let view = { ...(answer as ConversationView) };
+    if (threadId !== IDS.login || !card) return view;
+    if (!news) view.refs = view.refs.map(({ activity, ...ref }) => (activity ? { ...ref, activity: { ...activity, unseen: false } } : ref));
+    if (card !== "spinoff") view.spinoffs = view.spinoffs.filter((spinoff) => spinoff.state !== "open");
+    if (card === "remote") view = { ...view, host: { id: REMOTE_HOST, name: zh ? "构建机" : "Build box", state: "connected" } };
+    // At rest, so that the state line shows the summary under way (a running thread would outrank it).
+    if (card === "summarizing") view = { ...view, threadStatus: "idle" };
+    // codexhost says the last turn failed.
+    if (card === "failed") view = { ...view, threadStatus: "failed" };
+    if (card === "tags" || card === "narrow") view = { ...view, shownTags: zh ? ["checkout-redesign-2027", "accessibility-audit"] : ["checkout-redesign-2027", "accessibility-audit"] };
+    if (card === "long" || card === "long-open") view = longView(view, zh);
+    if (card === "milestones30") {
+      const current = view.milestones.find((milestone) => milestone.state === "current")!;
+      const reached = Array.from({ length: 25 }, (_, index) => ({
+        id: `r${index + 1}`,
+        title: zh ? `第 ${index + 1} 轮回归检查` : `Regression pass ${index + 1}`,
+        state: "done" as const,
+        doneAt: data.now - (26 - index) * 3_600_000,
+        tasks: [],
+      }));
+      const planned = [zh ? "灰度发布" : "Staged rollout", zh ? "全量上线" : "Full release", zh ? "观察一周错误率" : "Watch errors for a week", zh ? "写复盘" : "Write the retrospective"].map((title, index) => ({
+        id: `p${index + 1}`,
+        title,
+        state: "planned" as const,
+        tasks: [],
+      }));
+      view = { ...view, milestones: [...reached, current, ...planned], current, progress: { done: 25, total: 30 } };
+    }
+    return view;
+  };
+}
+
+/** The login conversation with long text in every row of the glance, a long title, and a parent and a link with long titles. */
+function longView(view: ConversationView, zh: boolean): ConversationView {
+  const long = (text: string) => text;
+  const milestones = view.milestones.map((milestone) =>
+    milestone.state === "current"
+      ? { ...milestone, title: long(zh ? "处理评审意见：按钮间距、窄屏截图、表单在 375px 和 414px 两种宽度下的换行" : "Address the review: button spacing, narrow screenshots, and how the form wraps at 375 and 414 px") }
+      : milestone.state === "planned"
+        ? { ...milestone, title: zh ? "合并后在线上验证手机、平板和桌面三种宽度，并请设计同事确认按钮间距" : "After the merge, check phones, tablets and desktops in production and have design confirm the spacing" }
+        : milestone,
+  );
+  const lastIndex = milestones.reduce((best, item, index) => (item.state === "done" && (item.doneAt ?? 0) >= (milestones[best]?.doneAt ?? 0) ? index : best), 0);
+  milestones[lastIndex] = { ...milestones[lastIndex]!, title: zh ? "提交 PR #42：表单改用 CSS Grid，补上窄屏截图测试和 iPad 横屏的检查" : "Open PR #42: the form on CSS Grid, narrow-screen snapshot tests and an iPad landscape check" };
+  const current = milestones.find((milestone) => milestone.state === "current");
+  return {
+    ...view,
+    title: zh ? "解决登录页在窄屏下错位，同时检查注册页、找回密码页和结算页的表单是否也有同样的问题" : "Fix the login page layout on narrow screens, and check whether the sign-up, password reset and checkout forms have the same problem",
+    milestones,
+    ...(current ? { current } : {}),
+    now: { text: zh ? "回复评审：按钮间距改成 12px，并更新 375px 和 414px 两张截图" : "Reply to the review: buttons 12 px apart, and new screenshots at 375 and 414 px", at: view.now?.at ?? data.now },
+    lastPrompt: {
+      text: zh
+        ? "评审说按钮间距再大一点，改完把截图也更新一下；另外看看注册页是不是也有同样的问题，有的话先记成引申问题，别在这里改"
+        : "The reviewer wants more space between the buttons; update the screenshots too, and see whether the sign-up page has the same problem; if so, note it as a spin-off, do not fix it here",
+      at: view.lastPrompt?.at ?? data.now,
+    },
+    parent: { threadId: IDS.docs, title: zh ? "整理登录、注册和结算三个页面在手机上的布局问题，并按优先级排好修复顺序" : "Collect the phone layout problems of the login, sign-up and checkout pages, and order the fixes by priority", threadStatus: "idle", draft: false },
+  };
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Array<Node | string | null>): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -70,8 +250,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
+/** The host's own small buttons on a conversation row (pin, archive), shown while the row is hovered. */
+function rowTools(): HTMLElement {
+  const zh = scene.locale === "zh-CN";
+  return el("span", { class: "row-tools" }, tool("pin", zh ? "置顶" : "Pin"), tool("archive", zh ? "归档" : "Archive"));
+}
+
 /** A small line icon of the mock host: a speech bubble, a folder, a plus, an arrow, codexhost Web's "add to chat", and a few sidebar tools. */
-function glyph(name: "chat" | "folder" | "plus" | "send" | "addToChat" | "search" | "sidebar" | "filter" | "chevronDown" | "chevronRight", className: string): SVGSVGElement {
+function glyph(name: "chat" | "folder" | "plus" | "send" | "addToChat" | "search" | "sidebar" | "filter" | "chevronDown" | "chevronRight" | "pin" | "archive", className: string): SVGSVGElement {
   const paths = {
     chat: ["M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.5L4.5 14v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"],
     folder: ["M2 4.5a1 1 0 0 1 1-1h3.2l1.4 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"],
@@ -83,6 +269,8 @@ function glyph(name: "chat" | "folder" | "plus" | "send" | "addToChat" | "search
     filter: ["M2.5 4h11", "M4.5 8h7", "M6.5 12h3"],
     chevronDown: ["M4.5 6.5 8 10l3.5-3.5"],
     chevronRight: ["M6.5 4.5 10 8l-3.5 3.5"],
+    pin: ["M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2z", "M8 9.5V14"],
+    archive: ["M2.5 3.5h11v3h-11z", "M3.5 6.5V12a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5", "M6.5 9h3"],
   }[name];
   const big = name === "addToChat";
   const svg = document.createElementNS(SVG, "svg");
@@ -118,7 +306,7 @@ function pointer(x: number, y: number): SVGSVGElement {
   return svg;
 }
 
-const storage: StorageApi = { get: async () => ({}), set: async (values) => values, onChange: () => () => undefined };
+const storage: StorageApi = { get: async () => ({ ...look }), set: async (values) => values, onChange: () => () => undefined };
 
 /** The host's sidebar: workspaces with their conversations, the open one selected. */
 function sidebar(selected: string): HTMLElement {
@@ -138,6 +326,7 @@ function sidebar(selected: string): HTMLElement {
           },
           glyph("chat", "row-icon"),
           el("span", { class: "row-title" }, row.title),
+          rowTools(),
         ),
       ),
     ),
@@ -205,7 +394,8 @@ function rectOf(element: Element): Rect {
 }
 
 function canvas(): HTMLElement {
-  const root = el("div", { class: "canvas", "data-scheme": scene.scheme, "data-scene": scene.scene });
+  const root = el("div", { class: "canvas", "data-scheme": scene.scheme, "data-scene": scene.scene, ...(scene.backdrop ? { "data-backdrop": scene.backdrop } : {}) });
+  if (scene.width) root.style.width = `${scene.width}px`;
   document.body.append(root);
   return root;
 }
@@ -216,38 +406,172 @@ function canvas(): HTMLElement {
 async function hoverScene(): Promise<void> {
   const root = canvas();
   const frame = el("div", { class: "window" }, sidebar(data.open.threadId), conversation(data.open.title));
+  // Over a wallpaper the window is narrower: the card reaches past it, over the bare picture.
+  if (scene.backdrop) frame.style.width = "560px";
   root.append(frame);
   const adapter = createWebAdapter(webApi(), document);
   const controller = startController(adapter);
   startHover(adapter, controller);
   await controller.refresh();
   const row = document.querySelector<HTMLElement>(`[data-row-key="session:${IDS.login}"]`)!;
-  // The bell of the conversation whose PR was merged, beside its row.
-  await until(() => Boolean(hoverRoot()?.querySelector(".news-marker:not([hidden])")), "the news bell");
+  // The square of the conversation whose PR was merged, beside its row.
+  await until(() => Boolean(hoverRoot()?.querySelector(".news-marker:not([hidden])")), "the news square");
   // Where the mouse goes: on the row's title.
   window.__target = () => {
     const box = row.getBoundingClientRect();
     return { x: Math.round(box.left + 80), y: Math.round(box.top + box.height / 2) };
   };
   window.__finish = async () => {
-    const card = () => hoverRoot()?.querySelector<HTMLElement>(".card:not([hidden])");
-    const badge = () => hoverRoot()?.querySelector<HTMLElement>(".badge:not([hidden])");
-    await until(() => Boolean(card()?.querySelector(".head")), "the hover card");
-    await until(() => Boolean(badge()), "the progress badge");
-    // The window reaches below the card, as a real window would.
-    const bottom = card()!.getBoundingClientRect().bottom;
+    await until(() => Boolean(shownCard()?.querySelector(".head .title")), "the hover card");
+    await fitAndPoint(root, frame, row, true);
+    return rectOf(root);
+  };
+}
+
+const shownCard = () => hoverRoot()?.querySelector<HTMLElement>(".card:not([hidden])") ?? null;
+
+/**
+ * Lets the window reach below the card, as a real window would (`exact`: and end there, as the README
+ * image does), and draws the mouse pointer (which headless Chrome does not) resting after the row's title.
+ */
+async function fitAndPoint(root: HTMLElement, frame: HTMLElement, row: HTMLElement, exact = false): Promise<void> {
+  await nextFrame();
+  const card = shownCard();
+  if (card) {
+    const bottom = card.getBoundingClientRect().bottom;
     const top = frame.getBoundingClientRect().top;
-    frame.style.height = `${Math.ceil(bottom - top + 18)}px`;
-    await nextFrame();
-    // Headless Chrome draws no mouse pointer: one is drawn resting after the row's title, clear of
-    // its text and of the progress badge.
-    const words = document.createRange();
-    words.selectNodeContents(row.querySelector(".row-title")!);
-    const end = words.getBoundingClientRect().right;
+    const height = Math.ceil(bottom - top + 18);
+    frame.style.height = `${exact ? height : Math.max(height, Math.ceil(frame.getBoundingClientRect().height))}px`;
+  }
+  await nextFrame();
+  const words = document.createRange();
+  words.selectNodeContents(row.querySelector(".row-title")!);
+  const end = words.getBoundingClientRect().right;
+  const box = row.getBoundingClientRect();
+  const tools = row.querySelector(".row-tools")?.getBoundingClientRect();
+  const tip = Math.min(end + 10, (tools && tools.width > 0 ? tools.left : box.right) - 17);
+  root.append(pointer(Math.round(tip) - 2, Math.round(box.top + box.height / 2)));
+  await nextFrame();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The hover card in each of its states (checks)
+
+/** The button of the shown card that `selector` names. */
+function cardButton(selector: string): HTMLElement {
+  const button = shownCard()?.querySelector<HTMLElement>(selector);
+  if (!button) throw new Error(`No ${selector} on the card`);
+  return button;
+}
+
+async function cardScene(): Promise<void> {
+  const state = scene.card ?? "typical";
+  const root = canvas();
+  const target = state === "draft" ? IDS.perf : IDS.login;
+  const side = sidebar(data.open.threadId);
+  // So narrow a window that the sidebar takes it all, and the card shrinks over it.
+  const narrow = state === "narrow";
+  if (narrow) side.style.width = "100%";
+  const frame = el("div", { class: "window" }, side, narrow ? null : conversation(data.open.title));
+  root.append(frame);
+  // A conversation on another computer: codexhost Web keys its row by its host too.
+  if (state === "remote") side.querySelector(`[data-row-key="session:${IDS.login}"]`)!.setAttribute("data-row-key", `session:${webSessionId(IDS.login, REMOTE_HOST)}`);
+  const adapter = createWebAdapter(webApi(), document);
+  const controller = startController(adapter);
+  startHover(adapter, controller);
+  await controller.refresh();
+  const row = [...side.querySelectorAll<HTMLElement>(".row")].find((item) => item.getAttribute("data-row-key")?.includes(target) || (state === "remote" && item.getAttribute("data-row-key")?.startsWith("session:web-remote:")))!;
+  window.__target = () => {
     const box = row.getBoundingClientRect();
-    const tip = Math.min(end + 10, badge()!.getBoundingClientRect().left - 17);
-    root.append(pointer(Math.round(tip) - 2, Math.round(box.top + box.height / 2)));
+    return { x: Math.round(box.left + 80), y: Math.round(box.top + box.height / 2) };
+  };
+  window.__finish = async () => {
+    await until(() => Boolean(shownCard()?.querySelector(state === "error" ? ".note.error" : ".head .title")), "the hover card");
+    if (state === "milestones" || state === "milestones30") cardButton('[data-disclose="milestones"]').click();
+    if (state === "children") cardButton('[data-disclose="children"]').click();
+    if (state === "refs" || state === "lit") cardButton('[data-disclose="refs"]').click();
+    if (state === "long-open") {
+      await sleep(60);
+      cardButton('[data-role="asked"] button.clip').click();
+      // As after a click with the mouse: nothing drawn as focused.
+      await sleep(20);
+      (hoverRoot()?.activeElement as HTMLElement | null)?.blur();
+    }
+    if (state === "summarizing") cardButton(".resummarize").click();
+    if (state === "compose" || state === "remote") {
+      cardButton(".compose-open").click();
+      const field = cardButton("input.compose-input") as HTMLInputElement;
+      field.value = scene.locale === "zh-CN" ? "注册页的验证码图片加载不出来" : "The sign-up captcha image does not load";
+      field.dispatchEvent(new Event("input"));
+      if (state === "compose") {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(2_400_000)], scene.locale === "zh-CN" ? "验证码录屏.mov" : "captcha-recording.mov", { type: "video/quicktime" }));
+        shownCard()!.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      }
+      field.blur();
+    }
+    await sleep(120);
+    await fitAndPoint(root, frame, row);
+    if (scene.crop === "card") {
+      const box = rectOf(shownCard()!);
+      return { x: box.x - 12, y: box.y - 12, width: box.width + 24, height: box.height + 24 };
+    }
+    return rectOf(root);
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The capsule over the open conversation, its popover open (a check)
+
+async function capsuleScene(): Promise<void> {
+  const root = canvas();
+  const frame = el("div", { class: "window" }, sidebar(data.open.threadId), conversation(data.open.title));
+  root.append(frame);
+  const adapter = createWebAdapter(webApi(), document);
+  const controller = startController(adapter);
+  await controller.refresh();
+  const capsule = () => document.querySelector("[data-codexhost-mainline]")?.shadowRoot ?? null;
+  await until(() => Boolean(capsule()?.querySelector(".root:not([hidden]) .capsule")), "the capsule");
+  window.__finish = async () => {
+    const pill = capsule()!.querySelector<HTMLElement>(".capsule")!;
+    pill.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true, button: 0 }));
+    pill.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, composed: true, button: 0 }));
+    await until(() => Boolean(capsule()?.querySelector(".root[data-open] .card .head")), "the capsule's card");
+    await sleep(120);
+    const bottom = capsule()!.querySelector(".card")!.getBoundingClientRect().bottom;
+    const top = frame.getBoundingClientRect().top;
+    frame.style.height = `${Math.ceil(Math.max(bottom - top + 18, frame.getBoundingClientRect().height))}px`;
     await nextFrame();
+    return rectOf(root);
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// A hovered row of the mock Web and Desktop sidebars, its card open: nothing of ours on the row
+
+async function rowScene(): Promise<void> {
+  const root = canvas();
+  const desktop = scene.surface === "desktop";
+  const selected = data.open.threadId;
+  const mock = desktop ? desktopSidebar(selected) : { element: webSidebar(selected), rows: [] };
+  const frame = el("div", { class: `window summary-window${desktop ? " desktop" : ""}` }, mock.element, conversation(data.open.title));
+  root.append(frame);
+  const adapter = desktop ? createDesktopAdapter(desktopApi(mock.rows), document) : createWebAdapter(webApi(), document);
+  const controller = startController(adapter);
+  startHover(adapter, controller);
+  await controller.refresh();
+  // The row hovered: another conversation than the one whose PR news puts a square on its row.
+  const hovered = IDS.coupon;
+  const row = [...mock.element.querySelectorAll<HTMLElement>(".row")].find((item) => item.textContent?.includes(data.info[hovered]!.title!))!;
+  await until(() => Boolean(hoverRoot()?.querySelector(".news-marker:not([hidden])")), "the news square on another row");
+  window.__target = () => {
+    const box = row.getBoundingClientRect();
+    return { x: Math.round(box.left + 90), y: Math.round(box.top + box.height / 2) };
+  };
+  window.__finish = async () => {
+    await until(() => Boolean(shownCard()?.querySelector(".head .title")), "the hover card");
+    await sleep(120);
+    await fitAndPoint(root, frame, row);
     return rectOf(root);
   };
 }
@@ -315,10 +639,110 @@ function cut(frame: HTMLElement, bottom: number): void {
   frame.classList.add("cut");
 }
 
+/** The demo backend as a page check needs it: no conversations at all, an integration to install, gh not logged in. */
+function checkInvoke(check: PageCheck): typeof invoke {
+  return async (method, params) => {
+    if (check === "prs-gh" && method === "refs.list") {
+      const list = (await invoke(method, params)) as { status: { github: Record<string, unknown> } };
+      return { ...list, status: { ...list.status, github: { enabled: true, error: "You are not logged into any GitHub hosts. Run gh auth login to authenticate." } } };
+    }
+    if (check === "empty" && method === "snapshot") {
+      const snapshot = (await invoke(method, params)) as { state?: { conversations: unknown; prompts: unknown } };
+      if (!snapshot.state) return snapshot;
+      return { ...snapshot, state: { ...snapshot.state, conversations: {}, prompts: {} }, info: {}, alerts: [], parents: {}, workspaces: {} };
+    }
+    if (check === "agents" && method === "integration.status")
+      return [
+        { agent: "claude", file: "~/.claude/settings.json", state: "installed" },
+        { agent: "codex", file: "~/.codex/AGENTS.md", state: "missing" },
+      ];
+    if (check === "agents" && method === "integration.preview")
+      return {
+        agent: "codex",
+        file: "~/.codex/AGENTS.md",
+        action: "add",
+        snippet: "<!-- second-brain:begin -->\n## Second Brain (codexhost)\n\nAt the first message of a conversation, run `mainline show` and follow it.\n<!-- second-brain:end -->",
+      };
+    return invoke(method, params);
+  };
+}
+
+/** Selects a control of the page and lets it draw again. */
+async function press(selector: string): Promise<void> {
+  const control = document.querySelector<HTMLElement>(selector);
+  if (!control) throw new Error(`No ${selector}`);
+  control.click();
+  await sleep(40);
+}
+
+/** Lays a page check out: what it is about on screen, the rest of a long page cut off below it. */
+async function pageCheck(check: PageCheck, frame: HTMLElement, root: HTMLElement): Promise<void> {
+  const tabOf: Partial<Record<PageCheck, string>> = { favorites: "favorites", prs: "refs", settings: "settings", agents: "settings" };
+  const tab = check.startsWith("prs-") ? "refs" : tabOf[check];
+  await until(() => Boolean(document.querySelector(tab ? `[data-tab="${tab}"]` : ".mlp-conversations")), "the page");
+  if (tab) {
+    document.querySelector<HTMLElement>(`[data-tab="${tab}"]`)!.click();
+    const item = { favorites: ".mlp-favorite", refs: ".mlp-ref", settings: ".mlp-integration" }[tab]!;
+    await until(() => document.querySelectorAll(item).length > 0, `the ${tab} tab`);
+  } else if (check !== "empty") await until(() => Boolean(document.querySelector(".mlp-node")), "the conversation list");
+  // The PR tab: a group, an order, a search, a long item, the longer introduction.
+  const group = /^prs-(open|merged|closed|unknown|all)$/u.exec(check)?.[1];
+  if (group) await press(`[data-ref-group="${group}"]`);
+  if (check === "prs-number-down" || check === "prs-number-up") {
+    await press('[data-ref-group="all"]');
+    await press('[data-ref-sort="number"]');
+    if (check === "prs-number-up") await press('[data-ref-sort="number"]');
+  }
+  if (check === "prs-search") {
+    const search = document.querySelector<HTMLInputElement>(".mlp-refs-search")!;
+    search.value = scene.locale === "zh-CN" ? "优惠" : "coupon";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(40);
+  }
+  if (check === "prs-long" || check === "prs-long-open") {
+    await press('[data-ref-group="open"]');
+    if (check === "prs-long-open") await press(`.mlp-ref[data-ref="${data.longRef}"] .mlp-clip`);
+  }
+
+  if (check === "needs") {
+    // "j" puts the cursor on the first row of "Needs you", as from the keyboard.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+  } else if (check === "expanded") {
+    document.querySelector<HTMLElement>(`.mlp-node[data-thread-id="${IDS.login}"] > .mlp-row`)!.click();
+    await until(() => Boolean(document.querySelector(`.mlp-node[data-thread-id="${IDS.login}"] > .mlp-detail .mlp-clue`)), "the opened conversation");
+  } else if (check === "project") {
+    document.querySelector<HTMLElement>('[data-grouping="project"]')!.click();
+  } else if (check === "noresult") {
+    const find = document.querySelector<HTMLInputElement>(".mlp-find-input")!;
+    find.value = scene.locale === "zh-CN" ? "上周的发布清单" : "last week's release list";
+    find.dispatchEvent(new Event("input", { bubbles: true }));
+    find.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await until(() => Boolean(document.querySelector(".mlp-find-results:not([hidden]) .mlp-muted")), "the answer to the search");
+  } else if (check === "agents") {
+    const install = [...document.querySelectorAll<HTMLButtonElement>(".mlp-integration button")].find((button) => button.dataset.key === "integration:codex:install")!;
+    install.click();
+    await until(() => Boolean(document.querySelector(".mlp-preview .mlp-pre")), "the change to install");
+  }
+  // Only the "Needs you" check shows a focus (its cursor); otherwise nothing is drawn as focused.
+  if (check !== "needs") (document.activeElement as HTMLElement | null)?.blur();
+  window.__finish = async () => {
+    await sleep(300);
+    const end: Partial<Record<PageCheck, string>> = { expanded: `.mlp-node[data-thread-id="${IDS.login}"] > .mlp-detail`, settings: ".mlp-settings", agents: ".mlp-preview" };
+    const selector = end[check];
+    let bottom = selector ? document.querySelector(selector)?.getBoundingClientRect().bottom : undefined;
+    // The top of the PR tab: its toolbar and the first items.
+    if (check === "prs-top") bottom = [...document.querySelectorAll(".mlp-ref")][1]?.getBoundingClientRect().bottom;
+    if (check === "prs-long" || check === "prs-long-open") bottom = document.querySelector(`.mlp-ref[data-ref="${data.longRef}"]`)?.getBoundingClientRect().bottom;
+    if (bottom !== undefined) cut(frame, bottom + 40);
+    await nextFrame();
+    return rectOf(root);
+  };
+}
+
 async function overviewScene(): Promise<void> {
   const root = canvas();
   const page = el("div", { class: "page-root" });
-  // The host shows the page under a tab of its own; the page's own heading is for screen readers.
+  // The host shows the page under a tab of its own.
   const tabs = el("div", { class: "host-tabs" }, el("div", { class: "host-tab" }, scene.icon ? el("img", { class: "host-tab-icon", src: scene.icon, alt: "" }) : null, el("span", {}, data.host.page)));
   const frame = el("div", { class: "window page-window" }, tabs, page);
   root.append(frame);
@@ -332,9 +756,10 @@ async function overviewScene(): Promise<void> {
     onColorSchemeChange: () => () => undefined,
     signal: new AbortController().signal,
     storage,
-    backend: { invoke },
+    backend: { invoke: scene.check ? checkInvoke(scene.check) : invoke },
   };
   await mount(page, api);
+  if (scene.check) return pageCheck(scene.check, frame, root);
   const tab = scene.tab ?? "conversations";
   if (tab === "conversations") {
     // The last conversation in the list, opened: the groups by time above it stay in sight.
@@ -371,11 +796,17 @@ async function overviewScene(): Promise<void> {
 
 /** A conversation row of the mock sidebars: an icon and the title, `attrs` saying whose it is. */
 function mockRow(threadId: string, attrs: Record<string, string>, selected: boolean): HTMLElement {
-  return el("div", { class: "row", ...attrs, ...(selected ? { "aria-current": "page", "aria-selected": "true" } : {}) }, glyph("chat", "row-icon"), el("span", { class: "row-title" }, data.info[threadId]?.title ?? threadId));
+  return el(
+    "div",
+    { class: "row", ...attrs, ...(selected ? { "aria-current": "page", "aria-selected": "true" } : {}) },
+    glyph("chat", "row-icon"),
+    el("span", { class: "row-title" }, data.info[threadId]?.title ?? threadId),
+    rowTools(),
+  );
 }
 
 /** A small icon button of the mock host. */
-function tool(name: "search" | "sidebar" | "filter" | "plus" | "folder", label: string): HTMLElement {
+function tool(name: "search" | "sidebar" | "filter" | "plus" | "folder" | "pin" | "archive", label: string): HTMLElement {
   return el("button", { class: "tool", type: "button", "aria-label": label, title: label }, glyph(name, "tool-icon"));
 }
 
@@ -436,7 +867,7 @@ function desktopSidebar(selected: string): { element: HTMLElement; rows: Array<{
       el("div", { class: "side-section with-tools" }, el("span", {}, h.threads), el("span", { class: "tools" }, tool("filter", h.filter), tool("folder", h.newProject))),
       project("shop-web", [IDS.login, IDS.ipad, IDS.coupon, IDS.search, IDS.perf, IDS.lazyload, IDS.export], true),
       project("shop-api", [IDS.payment], false),
-      project("docs-site", [IDS.docs], true),
+      project("docs-site", [IDS.docs, IDS.apiref], true),
     ),
   );
   return { element, rows };
@@ -475,7 +906,7 @@ async function summaryScene(): Promise<void> {
   startHover(adapter, controller);
   await controller.refresh();
   const summary = () => hoverRoot()?.querySelector<HTMLButtonElement>(".summary:not([hidden])") ?? null;
-  await until(() => Boolean(summary()) && Boolean(hoverRoot()?.querySelector(".news-marker:not([hidden])")), "the summary and the bell");
+  await until(() => Boolean(summary()) && Boolean(hoverRoot()?.querySelector(".news-marker:not([hidden])")), "the summary and the news square");
   window.__finish = async () => {
     if (scene.list) {
       summary()!.click();
@@ -488,10 +919,42 @@ async function summaryScene(): Promise<void> {
   };
 }
 
+/** Images already drawn, side by side with their captions. */
+async function sheetScene(): Promise<void> {
+  const sheet = scene.sheet!;
+  const root = el("div", { class: "sheet" }, el("h1", {}, sheet.title));
+  root.style.gridTemplateColumns = `repeat(${sheet.columns}, max-content)`;
+  root.style.width = "max-content";
+  for (const image of sheet.images) {
+    const picture = el("img", { src: image.src, alt: "" });
+    root.append(el("figure", {}, el("figcaption", {}, image.caption), picture));
+  }
+  root.firstElementChild!.setAttribute("style", `grid-column: 1 / span ${sheet.columns}`);
+  document.body.append(root);
+  await Promise.all([...root.querySelectorAll("img")].map((image) => image.decode().catch(() => undefined)));
+  // At the images' own size: they are drawn at twice the CSS pixels.
+  for (const image of root.querySelectorAll("img")) image.style.width = `${image.naturalWidth / 2}px`;
+  window.__finish = async () => {
+    await nextFrame();
+    return rectOf(root);
+  };
+}
+
 async function start(): Promise<void> {
+  // Every scene opens in the same browser profile: what one kept on "this device" (the PR tab's group
+  // and order) must not reach the next.
+  try {
+    localStorage.clear();
+  } catch {
+    // No storage for this page.
+  }
   document.documentElement.lang = scene.locale;
   document.documentElement.dataset.scheme = scene.scheme;
-  if (scene.scene === "hover") await hoverScene();
+  if (scene.scene === "sheet") await sheetScene();
+  else if (scene.scene === "hover") await hoverScene();
+  else if (scene.scene === "card") await cardScene();
+  else if (scene.scene === "row") await rowScene();
+  else if (scene.scene === "capsule") await capsuleScene();
   else if (scene.scene === "save") await saveScene();
   else if (scene.scene === "summary") await summaryScene();
   else await overviewScene();

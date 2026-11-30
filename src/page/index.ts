@@ -1,19 +1,22 @@
 /**
  * The overview page ("第二大脑" / "Second Brain"), mainline v2: one conversation, one mainline.
  *
- * At the top, a search finds any conversation by a clue: a number, a link or a few words. Below
- * it, four tabs. Conversations: one line each, under status tabs (active, paused, done, without a
- * mainline) and grouped by time or by project, with the conversations each delegated folded under
- * it; a line opens into its milestones, tasks and spin-offs, which can be tidied up there.
- * Favorites: the saved passages. PRs and issues: the index of every PR and issue the conversations
- * named. Settings: the agent integration, the settings with the model summaries, and the files
- * sent along with child conversations. Runs on Desktop and Web through the page API.
+ * At the top, the name and a search that finds any conversation by a clue: a number, a link or a
+ * few words (`/` takes the focus there). Below it, four tabs. Conversations: first what needs the
+ * user (waiting for an answer, unseen PR or issue news, open spin-offs), then one dense line each,
+ * under status toggles (active, paused, done, without a mainline) and grouped by time or by
+ * project, with the conversations each delegated folded under it; a line opens into its
+ * milestones, tasks and spin-offs, which can be tidied up there; `j`/`k`, Enter, `o` and Esc drive
+ * the list from the keyboard. Favorites: the saved passages. PRs and issues: the index of every PR
+ * and issue the conversations named. Settings: the agent integration, the settings with the model
+ * summaries, and the files sent along with child conversations. Runs on Desktop and Web through
+ * the page API, in the terminal look of docs/superpowers/specs/2026-11-30-terminal-style-design.md.
  */
 import { formatSize } from "../core/attachments.js";
 import { cleanTags, currentMilestone, normalizeStateV2, progressOf, type Conversation, type ConversationStatus, type Spinoff, type StateV2 } from "../core/conversation.js";
 import { conversationView, parentOf, titleOf, type ConversationView, type MilestoneView, type TaskView, type ViewSources } from "../core/conversation-view.js";
 import { isRemoteHostId, webSessionId } from "../core/hosts.js";
-import { DEFAULT_SETTINGS, isErrorCode, isThreadId, localeOf, type Settings, type ThreadInfo, type ThreadStatus } from "../core/model.js";
+import { ACCENTS, DEFAULT_SETTINGS, isErrorCode, isThreadId, localeOf, type Accent, type Settings, type ThreadInfo, type ThreadStatus } from "../core/model.js";
 import type { RefView } from "../core/refs.js";
 import {
   errorCodeOf,
@@ -38,12 +41,15 @@ import {
   type SnapshotResultV2,
   type SpawnParams,
   type SpawnResult,
+  SUMMARIZING_LISTED,
   type SummarizerStatus,
   type SummaryProblem,
 } from "../core/rpc.js";
 import type { PageApi } from "../host/types.js";
-import { builder, icon, type Builder, type Child, type IconName } from "../ui/dom.js";
+import { builder, type Builder, type Child } from "../ui/dom.js";
+import { ACCENT_SETS, applyLook } from "../ui/tokens.js";
 import { renderMarkdown } from "./markdown.js";
+import { needsOf, rowState, type Need, type RowState } from "./rows.js";
 import { pageStrings, type PageStrings } from "./strings.js";
 import { buildForest, latest, type Forest, type TreeNode } from "./tree.js";
 
@@ -59,22 +65,47 @@ const FLASH_MS = 1600;
 const CHILDREN_SHOWN = 6;
 /** Conversations without a mainline listed before "show all". */
 const OTHERS_SHOWN = 30;
+/** Rows of "Needs you" listed before "show all". */
+const NEEDS_SHOWN = 8;
+/** A summary asked for here shows as "summarizing" until a newer one arrives, or this long at most. */
+const SUMMARIZING_MS = 3 * 60_000;
 const MAX_DEPTH = 24;
 const OPEN_EVENT = "codexhost-mainline:open-thread";
 const TABS: readonly Tab[] = ["conversations", "favorites", "refs", "settings"];
 const MARK = { done: "✓", current: "●", planned: "○" } as const;
+/** The glyph of each row state; running and summarizing show the dot matrix instead. */
+const STATE_GLYPH: Record<Exclude<RowState, "running" | "summarizing">, string> = { failed: "✗", waiting: "◐", done: "✓", paused: "○", idle: "·" };
 const STATUSES: readonly ConversationStatus[] = ["active", "paused", "done"];
-const THREAD_STATUSES = new Set<string>(["running", "waiting", "idle", "unknown"]);
+const THREAD_STATUSES = new Set<string>(["running", "waiting", "idle", "failed", "unknown"]);
 const TEXT_INPUTS = new Set(["text", "search", ""]);
+/** Elements that act on Enter themselves (a button clicks); Enter anywhere else expands the cursor's row. */
+const CONTROLS = "button, a[href], input, select, textarea, summary, [role='button'], [role='tab'], [role='link'], [contenteditable='true']";
 /** A saved passage longer than this is folded until opened. */
 const PASSAGE_FOLD_CHARS = 360;
 const PASSAGE_FOLD_LINES = 6;
 const COPIED_MS = 1500;
+/** The keys that act on a row of the list, for assistive technology (the README names them too). */
+const ROW_KEYS = "j k ArrowDown ArrowUp Enter o Escape /";
+/** PRs and issues drawn at once; "show more" adds as many again (500 and more stay quick). */
+const REFS_PAGE = 100;
+/** Where the PR tab's group and order are kept, on this device. */
+const REFS_VIEW_KEY = "codexhost-second-brain:refs-view";
+const REF_GROUPS = ["news", "open", "merged", "closed", "unknown", "all"] as const;
+const REF_SORTS = ["mentioned", "activity", "number", "repo"] as const;
+/** The states under their own heading in "All", in this order. */
+const REF_STATES = ["open", "merged", "closed", "unknown"] as const;
 
 /** Which status tab a conversation is listed under; a search result switches to it. */
 type Group = "active" | "paused" | "done" | "others";
 type Tab = "conversations" | "favorites" | "refs" | "settings";
 type Grouping = "time" | "project";
+type RefGroup = (typeof REF_GROUPS)[number];
+type RefSort = (typeof REF_SORTS)[number];
+/** The PR tab's order: by what, and which way. */
+interface RefOrder {
+  sort: RefSort;
+  descending: boolean;
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface PageData {
@@ -92,6 +123,8 @@ interface PageData {
   workspaces: Record<string, string>;
   /** How many passages are saved. */
   favorites: number;
+  /** PRs and issues with news the user has not seen, the newest first (for "Needs you"). */
+  alerts: RefView[];
   /**
    * Conversations the snapshot sent as an outline (it would have been too large otherwise), with
    * their milestones reached and in all: their rows read the progress here, their details come
@@ -144,6 +177,14 @@ class OverviewPage {
   #refs: RefsList | null = null;
   #refQuery = "";
   #refsList: HTMLElement | undefined;
+  /** The PR tab's group as chosen on this page; null until chosen (news first then, else what was kept). */
+  #refGroup: RefGroup | null = null;
+  /** The group and order kept on this device. */
+  #refKept: { group: RefGroup | null; order: RefOrder } = { group: null, order: { sort: "mentioned", descending: true } };
+  /** How many of the PR tab's list are drawn. */
+  #refsShown = REFS_PAGE;
+  /** Fields cut after two lines that the user opened in full, by key. */
+  readonly #openFields = new Set<string>();
   #favorites: FavoritesList | null = null;
   #favoriteQuery = "";
   #favoritesList: HTMLElement | undefined;
@@ -189,6 +230,16 @@ class OverviewPage {
    */
   #focusKeys: string[] = [];
   #allOthers = false;
+  #allNeeds = false;
+  /** What the snapshot says needs the user, as last drawn: the rows of "Needs you" act on these. */
+  #needs: Need[] = [];
+  /**
+   * The row the keys act on (`data-row-key`: its title button's key): moved by `j`/`k` and the
+   * arrows, and by the focus entering a row or its details. Drawn as a bar at the row's left.
+   */
+  #cursor: string | null = null;
+  /** Summaries asked for here, by conversation, and when: their rows say "summarizing" meanwhile. */
+  readonly #summarizing = new Map<string, number>();
   readonly #expanded = new Set<string>();
   /** The page's tab, the conversation list's status tab, and how the list is grouped. */
   #tab: Tab = "conversations";
@@ -213,6 +264,7 @@ class OverviewPage {
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  #summarizingTimer: ReturnType<typeof setTimeout> | undefined;
 
   readonly #container: HTMLElement;
   readonly #titleEl: HTMLElement;
@@ -231,10 +283,11 @@ class OverviewPage {
     this.#locale = api.locale;
     this.#t = pageStrings(localeOf(api.locale));
     const h = (this.#h = builder(this.#doc));
-    this.#titleEl = h("h1");
+    // The page's name, for assistive technology only: the host already shows it on the page's tab.
+    this.#titleEl = h("h1", { class: "mlp-sr-only" });
     this.#messages = h("div", { class: "mlp-messages" });
     this.#live = h("div", { class: "mlp-sr-only", attrs: { role: "status", "aria-live": "polite" } });
-    this.#findInput = h("input", { class: "mlp-input mlp-find-input", attrs: { type: "search", autocomplete: "off", spellcheck: "false" } });
+    this.#findInput = h("input", { class: "mlp-input mlp-find-input", attrs: { type: "search", autocomplete: "off", spellcheck: "false", "aria-keyshortcuts": "/" } });
     this.#findResults = h("div", { class: "mlp-find-results", attrs: { "aria-live": "polite" } });
     this.#findResults.hidden = true;
     this.#body = h("div", { class: "mlp-body" });
@@ -242,10 +295,21 @@ class OverviewPage {
       "div",
       // The palette follows the host's light or dark scheme (page/style.css).
       { class: "mlp", attrs: { "data-scheme": api.colorScheme === "dark" ? "dark" : "light" } },
-      h("header", { class: "mlp-header" }, this.#titleEl),
+      // The search, with "/" as its prompt ("/" is also the key that takes the focus there), takes the
+      // row; the name is a heading only assistive technology reads.
+      h(
+        "header",
+        { class: "mlp-header" },
+        this.#titleEl,
+        h(
+          "section",
+          { class: "mlp-find", attrs: { role: "search" } },
+          h("div", { class: "mlp-find-box" }, h("span", { class: "mlp-find-prompt", text: "/", attrs: { "aria-hidden": "true" } }), this.#findInput),
+          this.#findResults,
+        ),
+      ),
       this.#messages,
       this.#live,
-      h("section", { class: "mlp-find", attrs: { role: "search" } }, h("div", { class: "mlp-find-box" }, icon(this.#doc, "search", "mlp-find-icon"), this.#findInput), this.#findResults),
       this.#body,
     );
     this.#findInput.addEventListener("input", () => this.#onQuery());
@@ -255,13 +319,18 @@ class OverviewPage {
         event.preventDefault();
         clearTimeout(this.#searchTimer);
         void this.#search(this.#findInput.value);
-      } else if (event.key === "Escape" && this.#findInput.value) {
+      } else if (event.key === "Escape") {
         event.preventDefault();
-        this.#findInput.value = "";
-        this.#onQuery();
+        // The first Esc clears what was typed; the next one leaves the field.
+        if (this.#findInput.value) {
+          this.#findInput.value = "";
+          this.#onQuery();
+        } else this.#leaveField();
       }
     });
     root.replaceChildren(this.#container);
+    applyLook(this.#container, this.#settings);
+    this.#refKept = this.#readRefView();
   }
 
   async start(): Promise<void> {
@@ -288,6 +357,18 @@ class OverviewPage {
       }, 0);
     this.#container.addEventListener("focusout", focusout);
     this.#cleanup.push(() => this.#container.removeEventListener("focusout", focusout));
+    // A cut title or "doing now" gets its whole text as a tooltip, measured as the pointer arrives.
+    const tip = (event: Event) => this.#tipIfCut(event.target);
+    this.#container.addEventListener("mouseover", tip);
+    this.#cleanup.push(() => this.#container.removeEventListener("mouseover", tip));
+    // The cursor follows the focus into a row or its details, however it got there.
+    const focusin = (event: Event) => this.#followFocus(event.target);
+    this.#container.addEventListener("focusin", focusin);
+    this.#cleanup.push(() => this.#container.removeEventListener("focusin", focusin));
+    // The keys: on the document, so that they work before anything on the page has the focus.
+    const keydown = (event: KeyboardEvent) => this.#onKey(event);
+    this.#doc.addEventListener("keydown", keydown);
+    this.#cleanup.push(() => this.#doc.removeEventListener("keydown", keydown));
     const signal = this.#api.signal as AbortSignal | undefined;
     if (signal) {
       const abort = () => this.stop();
@@ -309,7 +390,7 @@ class OverviewPage {
   stop(): void {
     if (this.#stopped) return;
     this.#stopped = true;
-    for (const timer of [this.#timer, this.#refsTimer, this.#searchTimer, this.#noticeTimer, this.#copiedTimer, ...this.#confirming.values()]) clearTimeout(timer);
+    for (const timer of [this.#timer, this.#refsTimer, this.#searchTimer, this.#noticeTimer, this.#copiedTimer, this.#summarizingTimer, ...this.#confirming.values()]) clearTimeout(timer);
     this.#confirming.clear();
     for (const stop of this.#cleanup.splice(0)) stop();
   }
@@ -373,6 +454,7 @@ class OverviewPage {
       ...readSummarizer(result.summarizer),
       workspaces: readWorkspaces(result.workspaces),
       favorites: saved,
+      alerts: readAlerts(result.alerts),
       outline: readOutline(result.outline),
       ...(isRecord(result.migration) && typeof result.migration.oldFolder === "string" && result.migration.oldFolder ? { oldFolder: result.migration.oldFolder } : {}),
     };
@@ -645,6 +727,8 @@ class OverviewPage {
   }
 
   #toggle(threadId: string): void {
+    // A click is no focus in every browser (Safari): the cursor goes to the row all the same.
+    this.#cursor = `row:${threadId}`;
     if (this.#expanded.delete(threadId)) {
       if (this.#editing?.includes(threadId)) this.#editing = null;
     } else {
@@ -687,6 +771,119 @@ class OverviewPage {
     node.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
     node.setAttribute("data-flash", "");
     setTimeout(() => node.removeAttribute("data-flash"), FLASH_MS);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Keys and the cursor
+
+  /**
+   * `/` takes the focus to the search, on any tab. On the conversations tab, `j`/`k` and the arrows
+   * move the cursor, Enter expands the row under it (a row of "Needs you": shows its conversation
+   * in the list), `o` opens its conversation and Esc collapses it. No key does anything while a
+   * field has the focus, nor with Ctrl, Alt or Cmd held, nor when the focus is outside the page.
+   */
+  #onKey(event: KeyboardEvent): void {
+    if (this.#stopped || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.composedPath?.()[0] ?? event.target;
+    if (!this.#ownsKeys(target)) return;
+    const key = event.key;
+    if (key === "/") {
+      event.preventDefault();
+      this.#findInput.focus();
+      this.#findInput.select();
+      return;
+    }
+    if (this.#tab !== "conversations" || !this.#data || event.shiftKey) return;
+    if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
+      if (this.#moveCursor(key === "j" || key === "ArrowDown" ? 1 : -1)) event.preventDefault();
+      return;
+    }
+    const row = this.#cursorRow();
+    if (!row) return;
+    const threadId = row.dataset.threadId ?? "";
+    const need = row.dataset.need as Need["kind"] | undefined;
+    // Enter on a control (a button, a link) is that control's: it clicks it.
+    if (key === "Enter" && !(target instanceof Element && target.closest(CONTROLS))) {
+      event.preventDefault();
+      if (need) this.#locate(threadId);
+      else {
+        this.#focusKeys = [`row:${threadId}`];
+        this.#toggle(threadId);
+      }
+    } else if (key === "o") {
+      event.preventDefault();
+      if (need === "news") this.#openNews(this.#needOf(row));
+      else this.#openThread(threadId);
+    } else if (key === "Escape" && !need && this.#expanded.has(threadId)) {
+      event.preventDefault();
+      this.#focusKeys = [`row:${threadId}`];
+      this.#toggle(threadId);
+    }
+  }
+
+  /** A key is the page's when it comes from the page, or from nowhere (nothing has the focus), and no field has the focus. */
+  #ownsKeys(target: EventTarget | null): boolean {
+    if (this.#hidden() || !this.#container.isConnected) return false;
+    // Nothing has the focus: the key reaches the body, the document or the window.
+    if (!(target instanceof Element) || target === this.#doc.body || target === this.#doc.documentElement) return true;
+    if (!this.#container.contains(target)) return false;
+    return !target.closest("input, textarea, select, [contenteditable='true']");
+  }
+
+  /** The rows the cursor moves through, as drawn: "Needs you" first, then the list. */
+  #cursorRows(): HTMLElement[] {
+    return [...this.#body.querySelectorAll<HTMLElement>("[data-row-key]")];
+  }
+
+  #cursorRow(): HTMLElement | undefined {
+    const key = this.#cursor;
+    return key === null ? undefined : this.#cursorRows().find((row) => row.dataset.rowKey === key);
+  }
+
+  /** Moves the cursor `step` rows on (the first row when it is on none) and the focus with it; false when there is no row. */
+  #moveCursor(step: number): boolean {
+    const rows = this.#cursorRows();
+    if (!rows.length) return false;
+    const at = rows.findIndex((row) => row.dataset.rowKey === this.#cursor);
+    const row = at < 0 ? rows[0]! : rows[Math.min(rows.length - 1, Math.max(0, at + step))]!;
+    this.#setCursor(row.dataset.rowKey ?? null, row);
+    // Its title button takes the focus, so screen readers hear the row; the row scrolls into view.
+    row.querySelector<HTMLElement>("[data-row-focus]")?.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: "nearest" });
+    return true;
+  }
+
+  /** The focus went into a row of "Needs you", or into a conversation's line or details: the cursor goes there. */
+  #followFocus(target: EventTarget | null): void {
+    if (!(target instanceof Element) || !this.#body.contains(target)) return;
+    const need = target.closest<HTMLElement>(".mlp-need");
+    const node = need ? null : target.closest<HTMLElement>(".mlp-node");
+    const row = need ?? node?.querySelector<HTMLElement>(":scope > .mlp-row") ?? undefined;
+    const key = row?.dataset.rowKey;
+    if (key) this.#setCursor(key, row);
+  }
+
+  /** Moves the cursor to the row of `key` (`row`, when the caller has it at hand). */
+  #setCursor(key: string | null, row?: HTMLElement): void {
+    // Already there (the focus following a move of the cursor): nothing to draw again.
+    if (key === this.#cursor && row?.hasAttribute("data-cursor")) return;
+    this.#cursor = key;
+    this.#paintCursor(row);
+  }
+
+  /** Draws the cursor on its row (the bar at its left), and on no other. */
+  #paintCursor(row: HTMLElement | undefined = this.#cursorRow()): void {
+    for (const other of this.#body.querySelectorAll("[data-cursor]")) if (other !== row) other.removeAttribute("data-cursor");
+    row?.setAttribute("data-cursor", "");
+  }
+
+  /** Esc in an empty field leaves it: the focus goes back to the cursor's row, else to the tab. */
+  #leaveField(): void {
+    const row = this.#tab === "conversations" ? this.#cursorRow()?.querySelector<HTMLElement>("[data-row-focus]") : undefined;
+    const tab = this.#body.querySelector<HTMLElement>(`[data-key="tab:${this.#tab}"]`);
+    const next = row ?? tab;
+    if (next) next.focus();
+    else (this.#active() as HTMLElement | undefined)?.blur();
   }
 
   // -------------------------------------------------------------------------------------------
@@ -756,9 +953,10 @@ class OverviewPage {
     const h = this.#h;
     const t = this.#t;
     const status = this.#liveStatus(result.threadId, result.threadStatus);
+    const state = rowState(status, result.draft ? undefined : result.status, this.#isSummarizing(result.threadId));
     const { done, total } = result.progress;
     const title = this.#groups.has(result.threadId)
-      ? h("button", { class: "mlp-link mlp-hit-title", text: result.title, title: t.locate, attrs: { type: "button" }, on: { click: () => this.#locate(result.threadId) } })
+      ? h("button", { class: "mlp-link mlp-hit-title", text: result.title, attrs: { type: "button" }, on: { click: () => this.#locate(result.threadId) } })
       : h("span", { class: "mlp-hit-title", text: result.title });
     return h(
       "article",
@@ -766,23 +964,33 @@ class OverviewPage {
       h(
         "div",
         { class: "mlp-hit-head" },
-        this.#statusDot(status),
+        this.#glyph(state, status),
         title,
         result.draft ? h("span", { class: "mlp-badge mlp-draft", text: t.draft }) : this.#statusBadge(result.status),
         h("span", { class: "mlp-spacer" }),
-        h("span", { class: "mlp-meta mlp-live", text: t.threadStatus[status] }),
-        this.#button(t.jump, () => this.#openThread(result.threadId, result.hostId ?? this.#onHost(result.threadId).hostId), "mlp-btn-sm"),
+        h("span", { class: "mlp-meta mlp-live", attrs: { "data-state": state }, text: t.rowState[state] }),
+        this.#button(t.jump, () => this.#openThread(result.threadId, result.hostId ?? this.#onHost(result.threadId).hostId), "mlp-btn-sm mlp-primary"),
       ),
-      result.tags.length ? this.#tags(result.tags) : null,
       h(
         "div",
         { class: "mlp-hit-meta" },
         total ? h("span", { class: "mlp-progress", text: t.progress(done, total), title: t.progressLabel(done, total) }) : null,
         result.current ? h("span", { class: "mlp-current", text: t.current(result.current) }) : null,
         result.updatedAt ? h("span", { class: "mlp-meta", text: t.time(result.updatedAt, Date.now()) }) : null,
+        this.#tags(this.#shownTagsOf(result.threadId)),
       ),
       h("div", { class: "mlp-match", text: t.match(result.match.field, result.match.text) }),
     );
+  }
+
+  /**
+   * The tags a conversation shows (at most two): those of its view (`shownTags`, which the backend
+   * fills in), the backend's view once read, else the one the snapshot gives. None without a view.
+   */
+  #shownTagsOf(threadId: string): string[] {
+    const data = this.#data;
+    const view = this.#views.get(threadId) ?? (data && Object.hasOwn(data.state.conversations, threadId) ? this.#viewOf(threadId, data) : undefined);
+    return view?.shownTags ?? [];
   }
 
   // -------------------------------------------------------------------------------------------
@@ -824,6 +1032,8 @@ class OverviewPage {
     }
     this.#pending = false;
     const t = this.#t;
+    // The highlight colour and the glass, as the settings say now.
+    applyLook(this.#container, this.#settings);
     this.#titleEl.textContent = t.pageTitle;
     this.#findInput.placeholder = t.findPlaceholder;
     this.#findInput.setAttribute("aria-label", t.findLabel);
@@ -847,6 +1057,8 @@ class OverviewPage {
       ...content,
     );
     this.#body.replaceChildren(this.#tabs(), panel);
+    this.#fitFields(this.#body);
+    this.#paintCursor();
     this.#root.scrollTop = scroll;
     if (elsewhere) this.#focusKeys = [];
     else this.#restoreFocus(focused);
@@ -889,10 +1101,14 @@ class OverviewPage {
           "div",
           { class: "mlp-error", attrs: { role: "alert" } },
           h("span", { class: "mlp-main", text: this.#error.text }),
-          this.#iconButton("close", t.close, () => {
-            this.#error = null;
-            this.#renderMessages();
-          }),
+          this.#button(
+            t.close,
+            () => {
+              this.#error = null;
+              this.#renderMessages();
+            },
+            "mlp-btn-sm mlp-quiet",
+          ),
         ),
       );
     const notice = this.#notice;
@@ -903,8 +1119,8 @@ class OverviewPage {
           "div",
           { class: "mlp-notice", attrs: { role: "status" } },
           h("span", { class: "mlp-main", text: notice.text }),
-          child ? this.#button(t.jump, () => this.#openThread(child, notice.hostId ?? this.#onHost(child).hostId), "mlp-btn-sm") : null,
-          this.#iconButton("close", t.close, () => this.#clearNotice()),
+          child ? this.#button(t.jump, () => this.#openThread(child, notice.hostId ?? this.#onHost(child).hostId), "mlp-btn-sm mlp-primary") : null,
+          this.#button(t.close, () => this.#clearNotice(), "mlp-btn-sm mlp-quiet"),
         ),
       );
     }
@@ -933,6 +1149,8 @@ class OverviewPage {
     return {
       ...local,
       refs: remote.refs,
+      // The tags worth showing are the backend's to say: it knows which ones other conversations share.
+      ...(remote.shownTags ? { shownTags: remote.shownTags } : {}),
       // The snapshot may cut the last request short; the backend's view has all of it.
       ...(remote.lastPrompt ? { lastPrompt: remote.lastPrompt } : {}),
       ...(local.draft && remote.draft ? { title: remote.title, tags: remote.tags, ...(remote.firstPrompt ? { firstPrompt: remote.firstPrompt } : {}) } : {}),
@@ -970,14 +1188,21 @@ class OverviewPage {
       refs: t.tabRefs(this.#refs?.refs.length ?? 0),
       settings: t.tabSettings,
     };
+    // "PR 与 Issue 58" takes the news square, its count in the highlight, while any of them has news not seen yet.
+    const refsNews = (this.#refs?.refs ?? this.#data?.alerts ?? []).some((ref) => ref.activity?.unseen === true);
+    const refsLabel = () => {
+      const count = String(this.#refs?.refs.length ?? 0);
+      const words = labels.refs.endsWith(count) ? labels.refs.slice(0, -count.length).trimEnd() : labels.refs;
+      return [h("span", { text: words }), " ", refsNews ? h("span", { class: "mlp-pix", attrs: { "aria-hidden": "true" } }) : null, h("span", { class: "mlp-tab-count", text: count }), refsNews ? h("span", { class: "mlp-sr-only", text: t.tabHasNews }) : null];
+    };
     return h(
       "nav",
       { class: "mlp-tabs", attrs: { role: "tablist", "aria-label": t.pageTitle } },
       ...TABS.map((key, index) => {
         const selected = this.#tab === key;
-        return h("button", {
+        const tab = h("button", {
           class: "mlp-tab",
-          text: labels[key],
+          text: key === "refs" ? undefined : labels[key],
           attrs: {
             type: "button",
             role: "tab",
@@ -987,6 +1212,7 @@ class OverviewPage {
             tabindex: selected ? "0" : "-1",
             "data-tab": key,
             "data-key": `tab:${key}`,
+            "data-news": key === "refs" && refsNews ? "" : undefined,
           },
           on: {
             click: () => this.#selectTab(key),
@@ -995,13 +1221,15 @@ class OverviewPage {
               const last = TABS.length - 1;
               const next =
                 pressed === "ArrowRight" ? (index === last ? 0 : index + 1) : pressed === "ArrowLeft" ? (index === 0 ? last : index - 1) : pressed === "Home" ? 0 : pressed === "End" ? last : -1;
-              const tab = TABS[next];
-              if (!tab) return;
+              const target = TABS[next];
+              if (!target) return;
               event.preventDefault();
-              this.#selectTab(tab, true);
+              this.#selectTab(target, true);
             },
           },
         });
+        if (key === "refs") for (const part of refsLabel()) if (part !== null) tab.append(part);
+        return tab;
       }),
     );
   }
@@ -1062,12 +1290,144 @@ class OverviewPage {
     );
     const busy = data.summarizer && (data.summarizer.backfill || data.summarizer.running || data.summarizer.queued) ? this.#summarizerLine(data, false) : null;
     let list: Child[];
-    if (this.#statusTab === "others") list = this.#others(forest.others, data);
-    else {
+    let rows = 0;
+    if (this.#statusTab === "others") {
+      list = this.#others(forest.others, data);
+      rows = forest.others.length;
+    } else {
       const trees = forest[this.#statusTab];
-      list = trees.length ? this.#buckets(trees, data).map(([label, nodes]) => this.#bucket(label, nodes, data)) : [h("p", { class: "mlp-muted", text: t.emptyTab })];
+      rows = trees.length;
+      list = trees.length ? this.#buckets(trees, data).map(([label, nodes]) => this.#bucket(label, nodes, data)) : [h("p", { class: "mlp-muted mlp-empty", text: t.emptyTab })];
     }
-    return h("section", { class: "mlp-section mlp-conversations" }, toolbar, busy, ...list);
+    const needs = this.#needsSection(data);
+    return h("section", { class: "mlp-section mlp-conversations" }, needs, toolbar, busy, ...list);
+  }
+
+  // "Needs you" -------------------------------------------------------------------------------
+
+  /**
+   * On top, only when something needs the user: conversations whose last turn failed (✗), waiting
+   * for an answer (◐), with unseen PR or issue news (■) and with open spin-offs (↳), one row each
+   * with why and since when.
+   */
+  #needsSection(data: PageData): HTMLElement | null {
+    const h = this.#h;
+    const t = this.#t;
+    const needs = (this.#needs = needsOf(this.#sources(data), data.alerts));
+    if (!needs.length) return null;
+    const shown = this.#allNeeds ? needs : needs.slice(0, NEEDS_SHOWN);
+    const heading = `mlp-${this.#api.id}-needs`;
+    return h(
+      "section",
+      { class: "mlp-needs", attrs: { "aria-labelledby": heading } },
+      h("h2", { class: "mlp-sec mlp-sec-needs", attrs: { id: heading } }, h("span", { class: "mlp-sec-name", text: t.needsYou }), " ", h("span", { class: "mlp-sec-count", text: String(needs.length) })),
+      h("div", { class: "mlp-lines" }, ...shown.map((need) => this.#needRow(need, data))),
+      needs.length > NEEDS_SHOWN
+        ? this.#more(
+            this.#allNeeds ? t.showLess : t.showAll(needs.length),
+            () => {
+              this.#allNeeds = !this.#allNeeds;
+              this.#render(true);
+            },
+            "more:needs",
+          )
+        : null,
+    );
+  }
+
+  /**
+   * One row of "Needs you": its glyph, the conversation's title, why it needs the user and since
+   * when. The title shows the conversation in the list below, opened (or opens it, when the list
+   * does not have it); "Go" opens it, and on news "Got it" marks them seen, as everywhere else.
+   */
+  #needRow(need: Need, data: PageData): HTMLElement {
+    const h = this.#h;
+    const t = this.#t;
+    const now = Date.now();
+    const { threadId, kind } = need;
+    const key = `need:${kind}:${threadId}`;
+    const title = titleOf(threadId, this.#sources(data));
+    const locatable = this.#groups.has(threadId);
+    const [first] = need.refs;
+    const [spinoff] = need.spinoffs;
+    const why =
+      kind === "failed"
+        ? t.needFailed
+        : kind === "waiting"
+        ? t.needWaiting
+        : kind === "news" && first
+          ? `#${first.number} ${t.reason(first.activity?.reason ?? "")}${need.refs.length > 1 ? ` ${t.more(need.refs.length - 1)}` : ""}`
+          : `${t.needSpinoff(spinoff?.text ?? "")}${need.spinoffs.length > 1 ? ` ${t.more(need.spinoffs.length - 1)}` : ""}`;
+    // Every piece of news or spin-off in full, for the pointer.
+    const whyAll =
+      kind === "news"
+        ? need.refs.map((ref) => `#${ref.number}${ref.title ? ` ${ref.title}` : ""}: ${t.reason(ref.activity?.reason ?? "")}`).join("\n")
+        : kind === "spinoff"
+          ? need.spinoffs.map((item) => item.text).join("\n")
+          : "";
+    const described = `mlp-${this.#api.id}-${kind}-${threadId}`;
+    const glyph =
+      kind === "news"
+        ? h("span", { class: "mlp-glyph", attrs: { "data-state": "news", role: "img", "aria-label": t.newsMarker }, title: t.newsMarker }, h("span", { class: "mlp-pix" }))
+        : h("span", {
+            class: "mlp-glyph",
+            text: kind === "spinoff" ? "↳" : STATE_GLYPH[kind],
+            title: kind === "spinoff" ? t.spinoffs : t.rowState[kind],
+            attrs: { "data-state": kind, role: "img", "aria-label": kind === "spinoff" ? t.spinoffs : t.rowState[kind] },
+          });
+    const open = () => (kind === "news" ? this.#openNews(need) : this.#openThread(threadId));
+    const button = h("button", {
+      class: "mlp-need-title",
+      text: title,
+      attrs: { type: "button", "data-key": key, "data-row-focus": "", "aria-describedby": described, "data-tip": title, "aria-keyshortcuts": ROW_KEYS },
+      on: { click: () => (locatable ? this.#locate(threadId) : open()) },
+    });
+    return h(
+      "div",
+      { class: "mlp-need", attrs: { "data-need": kind, "data-thread-id": threadId, "data-row-key": key } },
+      glyph,
+      button,
+      // Every piece of news or spin-off in full: while the line is cut, or "+N" leaves some out.
+      h("span", { class: "mlp-why", attrs: { "data-need": kind, "data-tip": whyAll || why, "data-tip-more": need.refs.length > 1 || need.spinoffs.length > 1 ? "" : undefined }, text: why }),
+      need.at ? h("span", { class: "mlp-row-time", text: t.age(need.at, now), title: t.time(need.at, now) }) : null,
+      h(
+        "span",
+        { class: "mlp-need-actions" },
+        kind === "news" ? this.#button(t.seen, () => void this.#seeNews(need, key), "mlp-btn-sm", `seen:${threadId}`) : null,
+        this.#button(t.jump, open, "mlp-btn-sm mlp-primary", `need-jump:${kind}:${threadId}`),
+      ),
+      h("span", { class: "mlp-sr-only", attrs: { id: described }, text: t.describe([why, need.at ? t.time(need.at, now) : ""]) }),
+    );
+  }
+
+  /** The need a row of "Needs you" stands for, as last drawn. */
+  #needOf(row: HTMLElement): Need | undefined {
+    return this.#needs.find((need) => need.kind === row.dataset.need && need.threadId === row.dataset.threadId);
+  }
+
+  /** Opens the conversation a piece of news came from, which marks the news seen, as "Go" on the PR tab does. */
+  #openNews(need: Need | undefined): void {
+    if (!need) return;
+    const origin = need.refs[0]?.origin;
+    void Promise.all(need.refs.map((ref) => this.#api.backend.invoke("refs.seen", { key: ref.key }))).then(
+      () => {
+        void this.#loadRefs();
+        void this.#poll();
+      },
+      // Not marked: the row stays, and says so again with the next snapshot.
+      () => undefined,
+    );
+    this.#openThread(need.threadId, origin?.hostId ?? this.#onHost(need.threadId).hostId);
+  }
+
+  /** "Got it": the news is seen, nothing opens; the focus moves on to the next row. */
+  async #seeNews(need: Need, key: string): Promise<void> {
+    const rows = this.#cursorRows().map((row) => row.dataset.rowKey ?? "");
+    const at = rows.indexOf(key);
+    const next = [rows[at + 1], rows[at - 1]].filter((item): item is string => Boolean(item));
+    if (this.#cursor === key) this.#cursor = next[0] ?? null;
+    const ok = await this.#act(() => Promise.all(need.refs.map((ref) => this.#api.backend.invoke("refs.seen", { key: ref.key }))), [`seen:${need.threadId}`, ...next, `tab:conversations`]);
+    if (ok) void this.#loadRefs();
   }
 
   /** Trees in groups: by when they last moved (today, yesterday, this week, earlier) or by project. */
@@ -1111,7 +1471,6 @@ class OverviewPage {
     const t = this.#t;
     const shown = this.#allOthers ? ids : ids.slice(0, OTHERS_SHOWN);
     return [
-      h("p", { class: "mlp-intro", text: t.othersIntro }),
       h("div", { class: "mlp-tree" }, ...shown.map((threadId) => this.#node({ threadId, children: [] }, 0, data))),
       ids.length > OTHERS_SHOWN
         ? this.#more(
@@ -1167,9 +1526,10 @@ class OverviewPage {
   }
 
   /**
-   * One line: live state, title, current milestone, progress and when it last moved. The title is
-   * the button that opens the details (a click anywhere else on the line does too); "Go" beside it
-   * opens the conversation.
+   * One dense line: the state glyph, the title, what it is doing now, `reached/total` with a 2 px
+   * bar, and how long ago it last moved. The title is the button that opens the details (a click
+   * anywhere else on the line does too); "Go", shown on the line under the pointer or the cursor,
+   * opens the conversation. Screen readers hear the title, then the state, progress and age.
    */
   #line(node: TreeNode, data: PageData, expanded: boolean): HTMLElement {
     const h = this.#h;
@@ -1177,40 +1537,96 @@ class OverviewPage {
     const threadId = node.threadId;
     const conversation = node.conversation;
     const sources = this.#sources(data);
+    const now = Date.now();
     const title = conversation?.title ?? titleOf(threadId, sources);
     const current = conversation ? currentMilestone(conversation) : undefined;
     const outlined = data.outline[threadId];
     const { done, total } = outlined ? { done: outlined[0], total: outlined[1] } : conversation ? progressOf(conversation) : { done: 0, total: 0 };
     const at = latest(node, sources);
-    const jump = h("button", { class: "mlp-icon mlp-row-open", title: t.jump, attrs: { type: "button", "aria-label": t.jump, "data-key": `jump:${threadId}` } }, icon(this.#doc, "open"));
+    const status = this.#liveStatus(threadId);
+    const state = rowState(status, conversation?.status, this.#isSummarizing(threadId));
+    // While a summary is on its way, the line says so in words; the dot matrix alone is no word. So
+    // does a failed last turn: the ✗ in its colour, the words in the line's own.
+    const doing = state === "summarizing" ? `${t.rowState.summarizing}…` : state === "failed" ? t.needFailed : (current?.title ?? conversation?.now?.text ?? "");
+    const described = `mlp-${this.#api.id}-row-${threadId}`;
+    const jump = h("button", { class: "mlp-row-open", text: t.jump, attrs: { type: "button", "data-key": `jump:${threadId}` } });
     jump.addEventListener("click", (event) => {
       event.stopPropagation();
       this.#openThread(threadId);
     });
+    // The title's tooltip only while it is cut (#tipIfCut), never over a title shown in full.
     const toggle = h(
       "button",
       {
         class: "mlp-row-toggle",
-        title,
-        attrs: { type: "button", "aria-expanded": String(expanded), "aria-controls": expanded ? detailId(threadId) : undefined, "data-key": `row:${threadId}` },
+        attrs: {
+          type: "button",
+          "aria-expanded": String(expanded),
+          "aria-controls": expanded ? detailId(threadId) : undefined,
+          "aria-describedby": described,
+          "data-key": `row:${threadId}`,
+          "data-row-focus": "",
+          "data-tip": title,
+          "aria-keyshortcuts": ROW_KEYS,
+        },
       },
-      h("span", { class: "mlp-row-title", text: title }),
+      h("span", { class: "mlp-row-title", text: title, attrs: { "data-tip-cut": "" } }),
       conversation ? null : h("span", { class: "mlp-badge mlp-draft", text: t.draft }),
     );
     const line = h(
       "div",
-      { class: "mlp-row" },
-      this.#statusDot(this.#liveStatus(threadId)),
+      { class: "mlp-row", attrs: { "data-row-key": `row:${threadId}`, "data-thread-id": threadId, "data-state": state } },
+      this.#glyph(state, status),
       toggle,
-      h("span", { class: "mlp-row-current", text: current?.title ?? "" }),
+      doing ? h("span", { class: "mlp-row-current", text: doing, attrs: { "data-tip": doing } }) : null,
       total ? h("span", { class: "mlp-row-progress", text: t.progress(done, total), title: t.progressLabel(done, total) }) : null,
-      at ? h("span", { class: "mlp-row-time", text: t.time(at, Date.now()) }) : null,
+      total ? this.#bar(done / total) : null,
+      at ? h("span", { class: "mlp-row-time", text: t.age(at, now), title: t.time(at, now) }) : null,
       jump,
-      h("span", { class: "mlp-row-chevron", attrs: { "aria-hidden": "true" } }, icon(this.#doc, "chevron")),
+      h("span", {
+        class: "mlp-sr-only",
+        attrs: { id: described },
+        text: t.describe([t.rowState[state], doing, total ? t.progressLabel(done, total) : "", at ? t.time(at, now) : ""]),
+      }),
     );
     // Clicks on the title button land here too; only "Go" (which stops them) does something else.
     line.addEventListener("click", () => this.#toggle(threadId));
     return line;
+  }
+
+  /**
+   * A row's state as one glyph: the dot matrix while running or summarizing (still under reduced
+   * motion), else ◐ ✓ ○ ·. Its word is its accessible name and its tooltip; `data-status` keeps
+   * codexhost's run state.
+   */
+  #glyph(state: RowState, status: ThreadStatus): HTMLElement {
+    const h = this.#h;
+    const word = this.#t.rowState[state];
+    const attrs = { "data-status": status, "data-state": state, role: "img", "aria-label": word };
+    if (state === "running" || state === "summarizing")
+      return h("span", { class: "mlp-status mlp-glyph", title: word, attrs }, h("span", { class: "mlp-dots" }, ...Array.from({ length: 9 }, () => h("i"))));
+    return h("span", { class: "mlp-status mlp-glyph", title: word, text: STATE_GLYPH[state], attrs });
+  }
+
+  /** The 2 px progress bar; its width is set through the style object, which no page policy forbids. */
+  #bar(share: number): HTMLElement {
+    const fill = this.#h("i");
+    fill.style.width = `${Math.round(Math.min(1, Math.max(0, share)) * 100)}%`;
+    return this.#h("span", { class: "mlp-bar", attrs: { "aria-hidden": "true" } }, fill);
+  }
+
+  /**
+   * A summary is on its way: the backend is summarizing the conversation now, whoever asked (after a
+   * reply, the backfill), or one asked for here has not arrived and it is not long ago.
+   */
+  #isSummarizing(threadId: string): boolean {
+    if (this.#data?.summarizer?.summarizing?.includes(threadId)) return true;
+    const asked = this.#summarizing.get(threadId);
+    if (asked === undefined) return false;
+    const summarized = this.#data?.state.conversations[threadId]?.summary?.at ?? 0;
+    if (summarized < asked && Date.now() - asked < SUMMARIZING_MS) return true;
+    this.#summarizing.delete(threadId);
+    return false;
   }
 
   // Expanded conversation -------------------------------------------------------------------
@@ -1228,8 +1644,12 @@ class OverviewPage {
     // it to the line beside it, else to the status tab.
     const leaving = () => [`row:${threadId}`, ...this.#besideRow(threadId), `status-tab:${this.#statusTab}`];
 
-    // The row above shows only the title: tags, the last request and the editing live here.
+    // The row above shows only the title: tags, the last request and the editing live here. When
+    // the model last summarized it is said by "Summarize again", on hover.
     const prompt = view.lastPrompt ?? data.state.prompts[threadId];
+    const resummarize = this.#button(t.resummarize, () => void this.#summarize(threadId), "mlp-btn-sm mlp-quiet", `resummarize:${threadId}`);
+    if (view.summary) resummarize.title = t.summarized(view.summary.model, t.time(view.summary.at, now));
+    const shownTags = view.shownTags ?? [];
     parts.push(
       h(
         "div",
@@ -1238,16 +1658,16 @@ class OverviewPage {
         view.updatedAt ? h("span", { class: "mlp-meta", text: t.updated(t.time(view.updatedAt, now)) }) : null,
         view.parent ? this.#threadLink(t.parent(view.parent.title), view.parent.threadId, "", `parent:${threadId}`) : null,
         view.related ? this.#threadLink(t.related(view.related.title), view.related.threadId, "", `related:${threadId}`) : null,
-        view.summary ? h("span", { class: "mlp-meta", text: t.summarized(view.summary.model, t.time(view.summary.at, now)) }) : null,
         h("span", { class: "mlp-spacer" }),
         this.#button(t.jump, () => this.#openThread(threadId), "mlp-btn-sm mlp-primary", `detail-jump:${threadId}`),
-        this.#button(t.resummarize, () => void this.#summarize(threadId), "mlp-btn-sm mlp-quiet", `resummarize:${threadId}`),
+        resummarize,
         view.draft ? null : this.#button(t.editTitle, () => this.#edit(titleKey), "mlp-btn-sm mlp-quiet", `open:${titleKey}`),
         view.draft ? null : this.#button(t.editTags, () => this.#edit(tagsKey), "mlp-btn-sm mlp-quiet", `open:${tagsKey}`),
       ),
       this.#pinnedNote(view),
-      !view.draft && view.tags.length && this.#editing !== tagsKey ? h("div", { class: "mlp-detail-tags" }, this.#tags(view.tags)) : null,
-      prompt ? h("div", { class: "mlp-oneline mlp-muted", text: t.lastPrompt(prompt.text), title: prompt.text }) : null,
+      // The tags worth showing, two at most; the editor below edits all of them.
+      shownTags.length && this.#editing !== tagsKey ? h("div", { class: "mlp-detail-tags" }, this.#tags(shownTags)) : null,
+      prompt ? this.#field(`prompt:${threadId}`, t.lastPromptLabel, prompt.text) : null,
     );
     if (this.#editing === titleKey)
       parts.push(
@@ -1279,10 +1699,7 @@ class OverviewPage {
 
     if (view.draft) {
       parts.push(
-        // A draft's tags come from the backend's view, so the row cannot show them.
-        view.tags.length ? h("div", { class: "mlp-detail-tags" }, this.#tags(view.tags)) : null,
-        h("p", { class: "mlp-intro", text: t.draftIntro }),
-        view.firstPrompt ? h("div", { class: "mlp-asked", text: t.firstPrompt(view.firstPrompt) }) : null,
+        view.firstPrompt ? this.#field(`first:${threadId}`, t.firstPromptLabel, view.firstPrompt) : null,
         ...this.#clues(view.refs),
         // The same key as "Edit title": once the mainline exists, the focus lands there.
         this.#editing === titleKey ? null : h("div", { class: "mlp-detail-foot" }, this.#button(t.createMainline, () => this.#edit(titleKey), "mlp-primary", `open:${titleKey}`)),
@@ -1367,14 +1784,9 @@ class OverviewPage {
       this.#editing === renameKey
         ? [this.#editor(renameKey, milestone.title, t.rename, t.rename, (text, focus) => void this.#mutate({ op: "milestoneRename", threadId, milestoneId, title: text }, focus))]
         : [
-            // One block of text that wraps as a whole, so the actions keep to the first line.
-            h(
-              "div",
-              { class: "mlp-ms-text" },
-              h("span", { class: "mlp-ms-title", text: milestone.title }),
-              h("span", { class: "mlp-badge", attrs: { "data-ms-state": milestone.state }, text: t.milestoneState[milestone.state] }),
-              milestone.doneAt ? h("span", { class: "mlp-meta", text: t.time(milestone.doneAt, now) }) : null,
-            ),
+            // One block of text that wraps as a whole, so the actions keep to the first line. When
+            // it was reached shows on hover, as in the hover card's tree.
+            h("div", { class: "mlp-ms-text", title: milestone.doneAt ? t.time(milestone.doneAt, now) : "" }, h("span", { class: "mlp-ms-title", text: milestone.title })),
             h(
               "div",
               { class: "mlp-row-actions" },
@@ -1382,16 +1794,22 @@ class OverviewPage {
               current
                 ? this.#button(t.reach, () => void this.#mutate({ op: "milestoneReach", threadId, milestoneId }, [`reach:${threadId}`, `focus:${key}`, `msAdd:${threadId}`]), "mlp-btn-sm", `reach:${threadId}`)
                 : this.#button(t.focus, () => void this.#mutate({ op: "milestoneFocus", threadId, milestoneId }, [`focus:${key}`, `reach:${threadId}`]), "mlp-btn-sm", `focus:${key}`),
-              milestone.state === "planned" ? this.#iconButton("plus", t.addTaskTo, () => this.#edit(addKey), `open:${addKey}`) : null,
-              this.#iconButton("pencil", t.rename, () => this.#edit(renameKey), `open:${renameKey}`),
+              milestone.state === "planned" ? this.#textButton(t.addTaskShort, t.addTaskTo, () => this.#edit(addKey), `open:${addKey}`) : null,
+              this.#textButton(t.rename, t.rename, () => this.#edit(renameKey), `open:${renameKey}`),
               // Deleting cannot be undone, so it asks once more: its done tasks go with it, unfinished ones move to the current milestone.
-              this.#confirm(`msRemove:${key}`, t.removeMilestone, remove, { icon: "close" }),
+              this.#confirm(`msRemove:${key}`, t.removeMilestone, remove, { short: t.remove, className: "mlp-btn-sm mlp-danger" }),
             ),
           ];
     return h(
       "li",
       { class: "mlp-ms", attrs: { "data-state": milestone.state, "data-milestone-id": milestoneId } },
-      h("div", { class: "mlp-ms-head" }, h("span", { class: "mlp-ms-mark", text: MARK[milestone.state], attrs: { "aria-hidden": "true" } }), ...head),
+      h(
+        "div",
+        { class: "mlp-ms-head" },
+        // The glyph says the state (✓ reached, ● current, ○ planned); screen readers hear it as a word.
+        h("span", { class: "mlp-ms-mark", text: MARK[milestone.state], title: t.milestoneState[milestone.state], attrs: { role: "img", "aria-label": t.milestoneState[milestone.state] } }),
+        ...head,
+      ),
       milestone.tasks.length
         ? h(
             "ul",
@@ -1416,13 +1834,14 @@ class OverviewPage {
     const threadId = view.threadId;
     const child = task.threadId;
     const removeKey = `confirm:taskRemove:${threadId}:${task.id}`;
+    const state = t.taskState[task.done ? "done" : "open"];
     return h(
       "li",
       { class: "mlp-task", attrs: { "data-task-id": task.id, "data-done": task.done ? "" : undefined } },
-      h("span", { class: "mlp-task-mark", text: task.done ? "✓" : "○", attrs: { "aria-hidden": "true" } }),
+      h("span", { class: "mlp-task-mark", text: task.done ? "✓" : "○", title: state, attrs: { role: "img", "aria-label": state } }),
       h(
         "div",
-        { class: "mlp-main" },
+        { class: "mlp-main", title: task.doneAt ? t.time(task.doneAt, Date.now()) : "" },
         h("span", { class: "mlp-task-text", text: task.text }),
         child ? this.#threadLink(t.carriedBy(task.threadTitle ?? shortId(child)), child, "mlp-carried", `carried:${threadId}:${task.id}`) : null,
       ),
@@ -1431,9 +1850,11 @@ class OverviewPage {
         { class: "mlp-row-actions" },
         task.done
           ? null
-          : this.#iconButton("check", t.taskDone, () => void this.#mutate({ op: "taskDone", threadId, taskId: task.id }, [`taskDone:${threadId}:${task.id}`, removeKey]), `taskDone:${threadId}:${task.id}`),
+          : this.#textButton(t.taskDone, t.taskDone, () => void this.#mutate({ op: "taskDone", threadId, taskId: task.id }, [`taskDone:${threadId}:${task.id}`, removeKey]), `taskDone:${threadId}:${task.id}`),
         // Deleting cannot be undone: a second click within three seconds.
-        this.#confirm(`taskRemove:${threadId}:${task.id}`, t.removeTask, () => void this.#mutate({ op: "taskRemove", threadId, taskId: task.id }, [removeKey, ...after]), { icon: "close" }),
+        this.#confirm(`taskRemove:${threadId}:${task.id}`, t.removeTask, () => void this.#mutate({ op: "taskRemove", threadId, taskId: task.id }, [removeKey, ...after]), {
+          className: "mlp-btn-sm mlp-danger",
+        }),
       ),
     );
   }
@@ -1461,8 +1882,8 @@ class OverviewPage {
       h(
         "div",
         { class: "mlp-row-actions" },
-        this.#iconButton("pencil", t.editDoing, () => this.#edit(key), `open:${key}`),
-        this.#iconButton("close", t.clearDoing, () => void this.#mutate({ op: "doing", threadId, text: null }, [`doingClear:${threadId}`, ...gone]), `doingClear:${threadId}`),
+        this.#textButton(t.edit, t.editDoing, () => this.#edit(key), `open:${key}`),
+        this.#textButton(t.clear, t.clearDoing, () => void this.#mutate({ op: "doing", threadId, text: null }, [`doingClear:${threadId}`, ...gone]), `doingClear:${threadId}`),
       ),
     );
   }
@@ -1495,43 +1916,137 @@ class OverviewPage {
       "div",
       { class: "mlp-spin", attrs: { "data-spinoff-id": spinoff.id, "data-state": spinoff.state } },
       h("span", { class: "mlp-spin-mark", text: "↳", attrs: { "aria-hidden": "true" } }),
-      h("div", { class: "mlp-main" }, h("div", { text: spinoff.text }), h("div", { class: "mlp-meta", text: t.time(spinoff.at, now) })),
+      h("div", { class: "mlp-main" }, h("span", { text: spinoff.text }), " ", h("span", { class: "mlp-meta", text: t.age(spinoff.at, now), title: t.time(spinoff.at, now) })),
       actions,
     );
   }
 
+  /**
+   * The PRs and issues of an expanded conversation. While any has news not seen yet, the heading
+   * carries the news square, and that one says what happened, how long ago, with "Got it".
+   */
   #clues(refs: RefView[]): Child[] {
     if (!refs.length) return [];
     const h = this.#h;
     const t = this.#t;
+    const now = Date.now();
+    const news = refs.some((ref) => ref.activity?.unseen === true);
     return [
-      h("h3", { text: t.refs }),
+      h(
+        "h3",
+        { attrs: { "data-news": news ? "" : undefined } },
+        news ? h("span", { class: "mlp-pix", attrs: { "aria-hidden": "true" } }) : null,
+        h("span", { text: t.refs }),
+        news ? h("span", { class: "mlp-sr-only", text: t.hasNews }) : null,
+      ),
       h(
         "div",
         { class: "mlp-clues" },
-        ...refs.map((ref) =>
-          h(
+        ...refs.map((ref) => {
+          const activity = ref.activity?.unseen ? ref.activity : undefined;
+          return h(
             "div",
-            { class: "mlp-clue" },
+            { class: "mlp-clue", attrs: { "data-unseen": activity ? "" : undefined } },
             h("a", { class: "mlp-ref-link", text: `${t.kind[ref.kind]} #${ref.number}${ref.title ? ` ${ref.title}` : ""}`, attrs: { href: safeUrl(ref.url), target: "_blank", rel: "noopener noreferrer" } }),
             ref.state ? h("span", { class: "mlp-badge", attrs: { "data-ref-state": ref.state }, text: t.refState[ref.state] }) : null,
             h("span", { class: "mlp-meta", text: ref.repo }),
-          ),
-        ),
+            activity
+              ? h(
+                  "span",
+                  { class: "mlp-clue-news" },
+                  h("span", { class: "mlp-pix", attrs: { "aria-hidden": "true" } }),
+                  h("span", { class: "mlp-news", text: t.reason(activity.reason) }),
+                  h("span", { class: "mlp-meta", text: t.age(activity.at, now), title: t.time(activity.at, now) }),
+                  this.#button(t.seen, () => void this.#seeRef(ref), "mlp-btn-sm", `clue-seen:${ref.key}`),
+                )
+              : null,
+          );
+        }),
       ),
     ];
   }
 
-  // Small parts -------------------------------------------------------------------------------
-
-  #tags(tags: string[]): HTMLElement {
-    const h = this.#h;
-    return h("div", { class: "mlp-tags" }, ...tags.map((tag) => h("span", { class: "mlp-tag", text: tag })));
+  /** "Got it" on one PR or issue: its news is seen, nothing opens. */
+  async #seeRef(ref: RefView): Promise<void> {
+    if (await this.#act(() => this.#api.backend.invoke("refs.seen", { key: ref.key }), [`clue-seen:${ref.key}`, `tab:${this.#tab}`])) void this.#loadRefs();
+    // The view of an expanded conversation carries the news too: read it again.
+    for (const threadId of this.#expanded) void this.#loadView(threadId);
   }
 
-  #statusDot(status: ThreadStatus): HTMLElement {
-    const label = this.#t.threadStatus[status];
-    return this.#h("span", { class: "mlp-status", title: label, attrs: { "data-status": status, role: "img", "aria-label": label } });
+  // Cut text -------------------------------------------------------------------------------------
+
+  /**
+   * The element under the pointer that may be cut (`data-tip`, its whole text): a tooltip with that
+   * text while it is cut, none while it shows in full. Measured when the pointer arrives, so the
+   * width of the moment counts and nothing is measured ahead.
+   */
+  #tipIfCut(target: EventTarget | null): void {
+    const element = target instanceof Element ? target.closest<HTMLElement>("[data-tip]") : null;
+    if (!element || !this.#container.contains(element)) return;
+    const shown = element.querySelector<HTMLElement>("[data-tip-cut]") ?? element;
+    const cut = shown.scrollWidth > shown.clientWidth + 1 || shown.scrollHeight > shown.clientHeight + 1;
+    const text = element.dataset.tip ?? "";
+    if ((cut || element.hasAttribute("data-tip-more")) && text) element.title = text;
+    else element.removeAttribute("title");
+  }
+
+  /**
+   * A labelled field of two lines at most (当时的问题, 说明, 最近请求): the label in mono and the
+   * highlight, the text in the text colour. Opened, it is the button that cuts it again; otherwise
+   * plain text that #fitFields turns into the button that opens it once it measures it cut.
+   */
+  #field(key: string, label: string, text: string, className = ""): HTMLElement {
+    const h = this.#h;
+    const body = h("span", { class: "mlp-field-text", text, attrs: { "data-clamp": key, "data-label": label } });
+    const open = this.#openFields.has(key);
+    if (open) body.removeAttribute("data-clamp");
+    return h(
+      "div",
+      { class: `mlp-field-row ${className}`.trim() },
+      h("span", { class: "mlp-field-label", text: label }),
+      open ? this.#clipButton(key, label, text, body, true) : body,
+    );
+  }
+
+  #clipButton(key: string, label: string, text: string, body: HTMLElement, open: boolean): HTMLButtonElement {
+    body.classList.toggle("mlp-open", open);
+    return this.#h(
+      "button",
+      {
+        class: "mlp-clip",
+        attrs: { type: "button", "aria-expanded": String(open), "aria-label": this.#t.clipName(label, text, open), "data-key": `clip:${key}` },
+        on: {
+          click: () => {
+            if (!this.#openFields.delete(key)) this.#openFields.add(key);
+            this.#focusKeys = [`clip:${key}`];
+            if (this.#tab === "refs") this.#fillRefs(true);
+            else this.#render(true);
+          },
+        },
+      },
+      body,
+    );
+  }
+
+  /** After drawing: each field still cut after two lines becomes the button that opens it in full in place. */
+  #fitFields(scope: HTMLElement): void {
+    const cut = [...scope.querySelectorAll<HTMLElement>(".mlp-field-text[data-clamp]")].filter((body) => body.clientHeight > 0 && body.scrollHeight > body.clientHeight + 1);
+    for (const body of cut) {
+      const key = body.dataset.clamp!;
+      body.removeAttribute("data-clamp");
+      const holder = this.#h("span");
+      body.replaceWith(holder);
+      holder.replaceWith(this.#clipButton(key, body.dataset.label ?? "", body.textContent ?? "", body, false));
+    }
+  }
+
+  // Small parts -------------------------------------------------------------------------------
+
+  /** At most two tags, as `#tag` text; nothing at all without one. */
+  #tags(tags: readonly string[]): HTMLElement | null {
+    const h = this.#h;
+    if (!tags.length) return null;
+    return h("span", { class: "mlp-tags" }, ...tags.slice(0, 2).map((tag) => h("span", { class: "mlp-tag", text: `#${tag}` })));
   }
 
   #statusBadge(status: ConversationStatus): HTMLElement {
@@ -1547,33 +2062,38 @@ class OverviewPage {
     return this.#h("button", { class: `mlp-btn ${className}`.trim(), text: label, attrs: { type: "button", "data-key": key }, on: { click: onClick } });
   }
 
-  #iconButton(name: IconName, label: string, onClick: () => void, key?: string): HTMLButtonElement {
-    const button = this.#h("button", { class: "mlp-icon", title: label, attrs: { type: "button", "aria-label": label, "data-key": key }, on: { click: onClick } });
-    button.append(icon(this.#doc, name));
-    return button;
+  /**
+   * A small plain text button of a line in the details. `text` is what it says; `label` names it in
+   * full for screen readers and on hover, when it says more than `text` (its words are in it).
+   */
+  #textButton(text: string, label: string, onClick: () => void, key?: string): HTMLButtonElement {
+    const longer = label !== text;
+    return this.#h("button", {
+      class: "mlp-btn mlp-btn-sm mlp-quiet",
+      text,
+      title: longer ? label : "",
+      attrs: { type: "button", "aria-label": longer ? label : undefined, "data-key": key },
+      on: { click: onClick },
+    });
   }
 
   /**
    * A button that acts on the second click within three seconds. The armed state lives outside
    * the button, so a redraw in between keeps it (and the focus, by its key); screen readers hear
-   * that it waits.
+   * that it waits. `short` is what it says while idle when `label` (its full name) is longer.
    */
-  #confirm(key: string, label: string, onConfirm: () => void, options: { className?: string; icon?: IconName } = {}): HTMLButtonElement {
+  #confirm(key: string, label: string, onConfirm: () => void, options: { className?: string; short?: string } = {}): HTMLButtonElement {
     const button = this.#h("button", { title: label, attrs: { type: "button", "data-confirm-key": key, "data-key": `confirm:${key}` } });
+    const className = `mlp-btn ${options.className ?? ""}`.trim();
     const idle = () => {
       button.removeAttribute("data-confirm");
-      if (options.icon) {
-        button.className = "mlp-icon";
-        button.setAttribute("aria-label", label);
-        button.replaceChildren(icon(this.#doc, options.icon));
-      } else {
-        button.className = `mlp-btn ${options.className ?? ""}`.trim();
-        button.textContent = label;
-      }
+      button.className = className;
+      button.textContent = options.short ?? label;
+      if (options.short !== undefined && options.short !== label) button.setAttribute("aria-label", label);
     };
     const armed = () => {
       button.setAttribute("data-confirm", "");
-      button.className = `mlp-btn ${options.icon ? "mlp-btn-sm" : (options.className ?? "")}`.trim();
+      button.className = className;
       button.removeAttribute("aria-label");
       button.textContent = this.#t.confirm;
     };
@@ -1679,10 +2199,13 @@ class OverviewPage {
           this.#focusKeys = [key];
           this.#render(true);
         });
-      } else if (event.key === "Escape" && input.value) {
+      } else if (event.key === "Escape") {
         event.preventDefault();
-        input.value = "";
-        this.#drafts.delete(key);
+        // The first Esc clears what was typed; the next one leaves the field for its row.
+        if (input.value) {
+          input.value = "";
+          this.#drafts.delete(key);
+        } else this.#leaveField();
       }
     });
     return input;
@@ -1706,14 +2229,7 @@ class OverviewPage {
       this.#fillFavorites();
       void this.#loadFavorites();
     });
-    const section = h(
-      "section",
-      { class: "mlp-section mlp-favorites-section" },
-      h("h2", { text: t.favoritesSection }),
-      h("p", { class: "mlp-intro", text: t.favoritesIntro }),
-      search,
-      list,
-    );
+    const section = h("section", { class: "mlp-section mlp-favorites-section", attrs: { "aria-label": t.favoritesSection } }, search, list);
     this.#fillFavorites();
     return section;
   }
@@ -1768,7 +2284,6 @@ class OverviewPage {
     const where = [item.turn ? t.turn(item.turn) : "", item.role ? t.favoriteRole[item.role] : "", t.time(item.createdAt, now)].filter(Boolean).join(" · ");
     // Each control has its key (see #focusKeys): a redraw after it acted keeps the focus on it.
     const title = this.#threadLink(this.#favoriteTitle(item), item.threadId, "mlp-favorite-title", `favorite-title:${item.id}`);
-    title.title = t.openConversation;
     return h(
       "article",
       { class: "mlp-favorite", attrs: { "data-favorite": item.id } },
@@ -1805,7 +2320,7 @@ class OverviewPage {
       editingNote
         ? this.#editor(noteKey, item.note ?? "", t.notePlaceholder, t.editNote, (note, focus) => void this.#noteFavorite(item, note, focus), { allowEmpty: true })
         : item.note
-          ? h("div", { class: "mlp-asked", text: t.favoriteNote(item.note) })
+          ? h("div", { class: "mlp-field-row" }, h("span", { class: "mlp-field-label", text: t.favoriteNoteLabel }), h("span", { class: "mlp-field-text mlp-open", text: item.note }))
           : null,
       h(
         "div",
@@ -1890,94 +2405,298 @@ class OverviewPage {
 
   // PRs and issues ------------------------------------------------------------------------------
 
+  /** The group and order kept on this device; the defaults where nothing (or nothing valid) was. */
+  #readRefView(): { group: RefGroup | null; order: RefOrder } {
+    const fallback = { group: null, order: { sort: "mentioned" as RefSort, descending: true } };
+    try {
+      const raw = JSON.parse(this.#doc.defaultView?.localStorage?.getItem(REFS_VIEW_KEY) ?? "null") as unknown;
+      if (!isRecord(raw)) return fallback;
+      const group = REF_GROUPS.includes(raw.group as RefGroup) ? (raw.group as RefGroup) : null;
+      const sort = REF_SORTS.includes(raw.sort as RefSort) ? (raw.sort as RefSort) : "mentioned";
+      return { group, order: { sort, descending: typeof raw.descending === "boolean" ? raw.descending : sort !== "repo" } };
+    } catch {
+      return fallback;
+    }
+  }
+
+  #keepRefView(): void {
+    try {
+      this.#doc.defaultView?.localStorage?.setItem(REFS_VIEW_KEY, JSON.stringify({ group: this.#refKept.group, ...this.#refKept.order }));
+    } catch {
+      // Not kept where the page may not write its storage; this visit keeps it all the same.
+    }
+  }
+
+  /** Which group a PR or issue is in by its state; one with news is under "News" too. */
+  #refState(ref: RefView): (typeof REF_STATES)[number] {
+    return ref.state ?? "unknown";
+  }
+
+  /** The groups and how many each holds: "News" only with news, "Unconfirmed" only while some have no state. */
+  #refGroups(all: readonly RefView[]): Array<[RefGroup, number]> {
+    const count = (test: (ref: RefView) => boolean) => all.filter(test).length;
+    const news = count((ref) => ref.activity?.unseen === true);
+    const unknown = count((ref) => !ref.state);
+    return [
+      ...(news ? [["news", news] as [RefGroup, number]] : []),
+      ["open", count((ref) => ref.state === "open")],
+      ["merged", count((ref) => ref.state === "merged")],
+      ["closed", count((ref) => ref.state === "closed")],
+      ...(unknown ? [["unknown", unknown] as [RefGroup, number]] : []),
+      ["all", all.length],
+    ];
+  }
+
+  /** The group shown: the one chosen here; else news when there is any, else the one kept, else "Open". */
+  #shownRefGroup(groups: ReadonlyArray<[RefGroup, number]>): RefGroup {
+    const has = (group: RefGroup | null) => group !== null && groups.some(([name]) => name === group);
+    if (has(this.#refGroup)) return this.#refGroup!;
+    if (has("news")) return "news";
+    if (has(this.#refKept.group) && this.#refKept.group !== "news") return this.#refKept.group!;
+    return "open";
+  }
+
+  /** In the order chosen; ties keep the newest mention first. One without news goes last when ordered by news. */
+  #sortRefs(refs: readonly RefView[]): RefView[] {
+    const { sort, descending } = this.#refKept.order;
+    const sign = descending ? -1 : 1;
+    const compare = (a: RefView, b: RefView): number => {
+      if (sort === "activity") {
+        const [x, y] = [a.activity?.at, b.activity?.at];
+        if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1;
+        return sign * (x - y);
+      }
+      if (sort === "number") return sign * (a.number - b.number) || sign * a.repo.localeCompare(b.repo);
+      if (sort === "repo") return sign * (a.repo.localeCompare(b.repo) || a.number - b.number);
+      return sign * (a.lastMentionAt - b.lastMentionAt);
+    };
+    return [...refs].sort((a, b) => compare(a, b) || b.lastMentionAt - a.lastMentionAt || a.key.localeCompare(b.key));
+  }
+
   #refsSection(): HTMLElement {
     const h = this.#h;
     const t = this.#t;
     const refs = this.#refs;
     const now = Date.now();
-    const list = h("div", { class: "mlp-refs" });
+    const list = h("div", { class: "mlp-refs", attrs: { "aria-live": "polite" } });
     this.#refsList = list;
     const search = h("input", { class: "mlp-input mlp-refs-search", attrs: { type: "search", placeholder: t.refsPlaceholder, "aria-label": t.findRefs, "data-key": "refs-search" } });
     search.value = this.#refQuery;
     search.addEventListener("input", () => {
       this.#refQuery = search.value;
+      this.#refsShown = REFS_PAGE;
       this.#fillRefs();
     });
-    const status = refs
+    // Only while something holds that the user may want to know: the scan under way (with the
+    // conversations it could not read so far), GitHub not reachable through gh. Nothing while all
+    // is well; conversations codexhost cannot read are a standing fact the user can do nothing
+    // about, so once the scan is done they are in the log only.
+    const notices = refs
       ? [
-          h("div", {
-            class: "mlp-meta",
-            text: t.scanStatus(refs.status.conversations.scanned, refs.status.conversations.listed, refs.status.conversations.done, refs.status.refs, refs.status.conversations.unreadable),
-          }),
-          h("div", {
-            class: refs.status.github.error ? "mlp-meta mlp-warn" : "mlp-meta",
-            text: t.githubStatus(refs.status.github.enabled, refs.status.github.lastPollAt, refs.status.github.error, now, refs.status.refs),
-          }),
-        ]
-      : [h("div", { class: "mlp-meta", text: t.loading })];
-    const section = h("section", { class: "mlp-section mlp-refs-section" }, h("h2", { text: t.refsSection }), h("p", { class: "mlp-intro", text: t.refsIntro }), ...status, search, list);
+          refs.status.conversations.done ? "" : t.refsScanning(refs.status.conversations.scanned, refs.status.conversations.listed, refs.status.refs),
+          !refs.status.conversations.done && refs.status.conversations.unreadable ? t.refsUnreadable(refs.status.conversations.unreadable) : "",
+          refs.status.github.enabled && refs.status.github.error ? t.githubUnavailable(refs.status.github.error) : "",
+        ].filter(Boolean)
+      : [t.loading];
+    const status = notices.length
+      ? h("div", { class: refs?.status.github.error ? "mlp-meta mlp-refs-status mlp-warn" : "mlp-meta mlp-refs-status", attrs: { role: "status" }, text: t.joinNotices(notices) })
+      : null;
+    const section = h("section", { class: "mlp-section mlp-refs-section", attrs: { "aria-label": t.refsSection } }, status, this.#refsToolbar(), search, list);
     this.#fillRefs();
     return section;
   }
 
-  /** Redraws only the list, so typing in the search box keeps its focus. */
-  #fillRefs(): void {
+  /** The group toggles with their counts, and the order toggles (the active one again turns its direction). */
+  #refsToolbar(): HTMLElement {
+    const h = this.#h;
+    const t = this.#t;
+    const groups = this.#refGroups(this.#refs?.refs ?? []);
+    const shown = this.#shownRefGroup(groups);
+    const { sort, descending } = this.#refKept.order;
+    return h(
+      "div",
+      { class: "mlp-toolbar mlp-refs-toolbar" },
+      h(
+        "div",
+        { class: "mlp-segmented", attrs: { role: "group", "aria-label": t.refsGroupLabel } },
+        ...groups.map(([group, count]) =>
+          h(
+            "button",
+            {
+              class: "mlp-seg",
+              attrs: { type: "button", "aria-pressed": String(shown === group), "data-ref-group": group, "data-key": `ref-group:${group}`, "data-news": group === "news" ? "" : undefined },
+              on: {
+                click: () => {
+                  this.#refGroup = group;
+                  this.#refKept = { ...this.#refKept, group };
+                  this.#keepRefView();
+                  this.#refsShown = REFS_PAGE;
+                  this.#focusKeys = [`ref-group:${group}`];
+                  this.#render(true);
+                },
+              },
+            },
+            group === "news" ? h("span", { class: "mlp-pix", attrs: { "aria-hidden": "true" } }) : null,
+            h("span", { text: t.refsGroups[group] }),
+            h("span", { class: "mlp-seg-count", text: String(count) }),
+          ),
+        ),
+      ),
+      h("span", { class: "mlp-spacer" }),
+      h(
+        "div",
+        { class: "mlp-segmented mlp-sorts", attrs: { role: "group", "aria-label": t.refsSortLabel } },
+        ...REF_SORTS.map((key) => {
+          const active = sort === key;
+          return h(
+            "button",
+            {
+              class: "mlp-seg",
+              attrs: { type: "button", "aria-pressed": String(active), "data-ref-sort": key, "data-key": `ref-sort:${key}` },
+              on: {
+                click: () => {
+                  // The active order again turns its direction; another starts the way it reads best.
+                  const order = active ? { sort: key, descending: !descending } : { sort: key, descending: key !== "repo" };
+                  this.#refKept = { ...this.#refKept, order };
+                  this.#keepRefView();
+                  this.#refsShown = REFS_PAGE;
+                  this.#focusKeys = [`ref-sort:${key}`];
+                  this.#render(true);
+                },
+              },
+            },
+            h("span", { text: t.refsSorts[key] }),
+            active ? h("span", { class: "mlp-sort-dir", text: descending ? "↓" : "↑", attrs: { "aria-hidden": "true" } }) : null,
+            active ? h("span", { class: "mlp-sr-only", text: t.refsDirection(key, descending) }) : null,
+          );
+        }),
+      ),
+    );
+  }
+
+  /**
+   * Redraws only the list, so typing in the search box keeps its focus. A search looks in every
+   * group; otherwise the group shown, in "All" under a heading per state. A page at a time.
+   */
+  #fillRefs(focus = false): void {
     const list = this.#refsList;
     if (!list) return;
+    const h = this.#h;
     const t = this.#t;
     const all = this.#refs?.refs ?? [];
     const query = this.#refQuery.trim().toLowerCase();
     const digits = /^[^\d]*#?(\d+)$/u.exec(query)?.[1];
-    const shown = !query
-      ? all
-      : all.filter((ref) =>
-          digits
-            ? String(ref.number) === digits
-            : [ref.key, ref.title, ref.note, ref.origin?.title, ref.origin?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query),
+    const groups = this.#refGroups(all);
+    const group = this.#shownRefGroup(groups);
+    const inGroup = (ref: RefView) => (group === "all" ? true : group === "news" ? ref.activity?.unseen === true : this.#refState(ref) === group);
+    const matched = query
+      ? all.filter((ref) =>
+          digits ? String(ref.number) === digits : [ref.key, ref.title, ref.note, ref.origin?.title, ref.origin?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query),
+        )
+      : all.filter(inGroup);
+    const sorted = this.#sortRefs(matched);
+    const shown = sorted.slice(0, this.#refsShown);
+    const nodes: Node[] = [];
+    if (query && matched.length) nodes.push(h("p", { class: "mlp-meta mlp-refs-found", text: t.refsFound(matched.length) }));
+    if (!shown.length) nodes.push(h("p", { class: "mlp-muted", text: all.length ? (query ? t.noResults : t.refsNoneHere) : t.refsEmpty }));
+    else if (group === "all" && !query)
+      for (const state of REF_STATES) {
+        const items = shown.filter((ref) => this.#refState(ref) === state);
+        if (!items.length) continue;
+        nodes.push(
+          h(
+            "h3",
+            { class: "mlp-refs-heading", attrs: { "data-ref-state": state } },
+            h("span", { text: t.refsGroups[state] }),
+            h("span", { class: "mlp-sec-count", text: String(matched.filter((ref) => this.#refState(ref) === state).length) }),
+          ),
+          ...items.map((ref) => this.#refItem(ref)),
         );
-    list.replaceChildren(
-      ...(shown.length ? shown.slice(0, 200).map((ref) => this.#refItem(ref)) : [this.#h("p", { class: "mlp-muted", text: all.length ? t.noResults : t.refsEmpty })]),
-    );
+      }
+    else nodes.push(...shown.map((ref) => this.#refItem(ref)));
+    const left = sorted.length - shown.length;
+    if (left > 0)
+      nodes.push(
+        this.#more(
+          t.refsMore(left),
+          () => {
+            this.#refsShown += REFS_PAGE;
+            this.#fillRefs(true);
+            this.#focusKeys = [`ref-jump:${sorted[shown.length]?.key ?? ""}`, "more:refs", "refs-search"];
+            this.#restoreFocus(undefined);
+          },
+          "more:refs",
+        ),
+      );
+    list.replaceChildren(...nodes);
+    this.#fitFields(list);
+    if (focus) this.#restoreFocus(undefined);
   }
 
+  /**
+   * One PR or issue. First line: `#1429` in mono and the highlight, the title (two lines at most;
+   * a tooltip only while cut), the kind, the state word in its colour, and "Go" at the right of
+   * every row. Second line, meta: the repository, and 来源对话「…」第 N 轮 as the way to the
+   * conversation. Then the labelled fields, two lines at most each, a cut one opening in place.
+   */
   #refItem(ref: RefView): HTMLElement {
     const h = this.#h;
     const t = this.#t;
     const now = Date.now();
     const origin = ref.origin;
     const unseen = ref.activity?.unseen === true;
-    const jump = origin
-      ? this.#button(
-          t.jump,
-          () => {
-            if (unseen) void this.#api.backend.invoke("refs.seen", { key: ref.key }).then(() => this.#loadRefs());
-            this.#openThread(origin.threadId, origin.hostId ?? this.#onHost(origin.threadId).hostId);
-          },
-          "",
-          `ref-jump:${ref.key}`,
-        )
-      : null;
+    const state = this.#refState(ref);
+    const go = origin
+      ? () => {
+          if (unseen)
+            void this.#api.backend.invoke("refs.seen", { key: ref.key }).then(
+              () => this.#loadRefs(),
+              () => undefined,
+            );
+          this.#openThread(origin.threadId, origin.hostId ?? this.#onHost(origin.threadId).hostId);
+        }
+      : undefined;
+    const title = ref.title ?? "";
     return h(
       "article",
-      { class: "mlp-ref", attrs: { "data-unseen": unseen ? "" : undefined } },
+      { class: "mlp-ref", attrs: { "data-unseen": unseen ? "" : undefined, "data-ref-state": state, "data-ref": ref.key } },
       h(
         "div",
         { class: "mlp-ref-head" },
-        h("a", { class: "mlp-ref-link", text: `#${ref.number}${ref.title ? ` ${ref.title}` : ""}`, attrs: { href: safeUrl(ref.url), target: "_blank", rel: "noopener noreferrer" } }),
-        h("span", { class: "mlp-badge", attrs: { "data-ref-state": ref.state }, text: `${t.kind[ref.kind]}${ref.state ? ` · ${t.refState[ref.state]}` : ""}` }),
-        h("span", { class: "mlp-meta", text: ref.repo }),
+        // Unseen news: the same square the sidebar row shows, said in words to screen readers.
+        unseen ? h("span", { class: "mlp-glyph", title: t.newsMarker, attrs: { "data-state": "news", role: "img", "aria-label": t.newsMarker } }, h("span", { class: "mlp-pix" })) : null,
+        h(
+          "a",
+          { class: "mlp-ref-link", attrs: { href: safeUrl(ref.url), target: "_blank", rel: "noopener noreferrer", "data-tip": title || undefined } },
+          h("span", { class: "mlp-ref-num", text: `#${ref.number}` }),
+          // A space between, for screen readers and copying; the flex gap draws it.
+          title ? " " : null,
+          title ? h("span", { class: "mlp-ref-title", text: title, attrs: { "data-tip-cut": "" } }) : null,
+        ),
+        // The kind in plain mono, the state in its colour (and its word).
+        h("span", { class: "mlp-meta mlp-ref-kind", text: t.kind[ref.kind] }),
+        h("span", { class: "mlp-badge mlp-ref-state", attrs: { "data-ref-state": state }, text: state === "unknown" ? t.refsGroups.unknown : t.refState[state] }),
         h("span", { class: "mlp-spacer" }),
-        jump,
+        go ? this.#button(t.jump, go, "mlp-btn-sm mlp-primary mlp-go", `ref-jump:${ref.key}`) : null,
       ),
       h(
         "div",
         { class: "mlp-ref-meta" },
+        h("span", { class: "mlp-ref-repo", text: ref.repo }),
+        origin && go
+          ? h(
+              "span",
+              { class: "mlp-ref-from" },
+              h("span", { class: "mlp-field-label", text: t.fromLabel }),
+              h("button", { class: "mlp-link mlp-from-link", text: t.quote(origin.title ?? origin.threadId.slice(0, 8)), attrs: { type: "button", "data-key": `ref-from:${ref.key}` }, on: { click: go } }),
+              origin.turn ? h("span", { text: t.turn(origin.turn) }) : null,
+            )
+          : null,
+        ref.windows > 1 ? h("span", { text: t.inWindows(ref.windows) }) : null,
         unseen && ref.activity ? h("span", { class: "mlp-news", text: `${t.reason(ref.activity.reason)} · ${t.time(ref.activity.at, now)}` }) : null,
-        origin ? h("span", { class: "mlp-meta", text: `${t.fromWindow(origin.title ?? origin.threadId.slice(0, 8))}${origin.turn ? ` ${t.turn(origin.turn)}` : ""}` }) : null,
-        ref.windows > 1 ? h("span", { class: "mlp-meta", text: t.inWindows(ref.windows) }) : null,
       ),
-      origin?.prompt ? h("div", { class: "mlp-asked", text: t.asked(origin.prompt) }) : null,
-      ref.note ? h("div", { class: "mlp-asked", text: t.noteLabel(ref.note) }) : null,
+      origin?.prompt ? this.#field(`asked:${ref.key}`, t.askedLabel, origin.prompt) : null,
+      ref.note ? this.#field(`note:${ref.key}`, t.noteWord, ref.note) : null,
     );
   }
 
@@ -2011,7 +2730,6 @@ class OverviewPage {
       "section",
       { class: "mlp-section mlp-integrations" },
       h("h2", { text: t.integrations }),
-      h("p", { class: "mlp-intro", text: t.integrationsIntro }),
       ...rows,
       preview
         ? h(
@@ -2094,15 +2812,73 @@ class OverviewPage {
     });
     return h(
       "section",
-      { class: "mlp-section mlp-settings" },
-      h("h2", { text: t.settings }),
+      { class: "mlp-section mlp-settings", attrs: { "aria-label": t.settings } },
+      this.#lookFields(),
       h("fieldset", { class: "mlp-field mlp-fieldset" }, h("legend", { class: "mlp-label", text: t.driftPolicy }), h("div", { class: "mlp-choices" }, ...radios)),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, capsule, h("span", { text: t.showCapsule }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, alerts, h("span", { text: t.prAlerts }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, auto, h("span", { text: t.autoSummarize }))),
       h("div", { class: "mlp-field" }, h("div", { class: "mlp-label", text: t.summarizeModel }), model),
-      h("div", { class: "mlp-field" }, h("div", { class: "mlp-label", text: t.summarizeOthers }), others, h("div", { class: "mlp-meta", text: t.summarizeOthersHint })),
+      h("div", { class: "mlp-field" }, h("div", { class: "mlp-label", text: t.summarizeOthers }), others),
       this.#data ? this.#summarizerLine(this.#data) : null,
+    );
+  }
+
+  /**
+   * The look: four swatches for the highlight colour, each its colour in the page's scheme and its
+   * name, applied at once; and the glass, on or off. Every surface follows without a reload.
+   */
+  #lookFields(): HTMLElement {
+    const h = this.#h;
+    const t = this.#t;
+    const chosen = this.#settings.accent ?? "cyan";
+    const scheme = this.#container.getAttribute("data-scheme") === "dark" ? "dark" : "light";
+    const swatches = ACCENTS.map((accent, index) => {
+      const selected = chosen === accent;
+      const chip = h("span", { class: "mlp-swatch-chip", attrs: { "aria-hidden": "true" } });
+      // The colour itself, through the style object; the swatch shows the choice before it is made.
+      chip.style.setProperty("--swatch", ACCENT_SETS[accent][scheme].accent);
+      chip.style.setProperty("--swatch-fill", ACCENT_SETS[accent][scheme]["accent-fill"]);
+      return h(
+        "button",
+        {
+          class: "mlp-swatch",
+          attrs: { type: "button", role: "radio", "aria-checked": String(selected), tabindex: selected ? "0" : "-1", "data-accent": accent, "data-key": `setting:accent:${accent}` },
+          on: {
+            click: () => {
+              this.#focusKeys = [`setting:accent:${accent}`];
+              if (!selected) void this.#saveSettings({ accent });
+              else this.#render(true);
+            },
+            keydown: (event) => {
+              const { key } = event as KeyboardEvent;
+              const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
+              if (!step) return;
+              event.preventDefault();
+              const next = ACCENTS[(index + step + ACCENTS.length) % ACCENTS.length]!;
+              this.#focusKeys = [`setting:accent:${next}`];
+              void this.#saveSettings({ accent: next });
+            },
+          },
+        },
+        chip,
+        h("span", { class: "mlp-swatch-name", text: t.accents[accent] }),
+      );
+    });
+    const glass = h("input", { attrs: { type: "checkbox", name: "glass", "data-key": "setting:glass" } });
+    glass.checked = this.#settings.glass !== false;
+    glass.addEventListener("change", () => void this.#saveSettings({ glass: glass.checked }));
+    return h(
+      "div",
+      { class: "mlp-look" },
+      h("h3", { class: "mlp-look-title", text: t.look }),
+      h(
+        "div",
+        { class: "mlp-field" },
+        h("div", { class: "mlp-label", text: t.accentLabel, attrs: { id: `mlp-${this.#api.id}-accent` } }),
+        h("div", { class: "mlp-swatches", attrs: { role: "radiogroup", "aria-labelledby": `mlp-${this.#api.id}-accent` } }, ...swatches),
+      ),
+      h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, glass, h("span", { text: t.glass }))),
     );
   }
 
@@ -2223,7 +2999,14 @@ class OverviewPage {
   }
 
   async #summarize(threadId: string): Promise<void> {
-    if (await this.#act(() => this.#api.backend.invoke("summarize", { threadId, ...this.#onHost(threadId) }))) this.#showNotice(this.#t.summarizeQueued);
+    const asked = Date.now();
+    if (!(await this.#act(() => this.#api.backend.invoke("summarize", { threadId, ...this.#onHost(threadId) })))) return;
+    // Its row says "summarizing" until the new summary arrives, or for a few minutes at most.
+    this.#summarizing.set(threadId, asked);
+    clearTimeout(this.#summarizingTimer);
+    this.#summarizingTimer = setTimeout(() => this.#render(), SUMMARIZING_MS + 1000);
+    this.#showNotice(this.#t.summarizeQueued);
+    this.#render();
   }
 
   /** "You changed … by hand", with the way back to automatic summaries. */
@@ -2262,6 +3045,7 @@ function readSummarizer(value: unknown): Pick<PageData, "summarizer"> {
     summarizer: {
       running: raw.running,
       queued: raw.queued,
+      ...(Array.isArray(raw.summarizing) && raw.summarizing.length ? { summarizing: raw.summarizing.filter(isThreadId).slice(0, SUMMARIZING_LISTED) } : {}),
       today: { count: count(today.count), limit: count(today.limit), calls: { claude: engineCalls("claude"), codex: engineCalls("codex") } },
       ...(backfill
         ? { backfill: { done: backfill.done, total: backfill.total, failed: count(backfill.failed), skipped: count(backfill.skipped), ...(count(backfill.full) ? { full: count(backfill.full) } : {}) } }
@@ -2284,6 +3068,9 @@ function pickSettings(values: Record<string, unknown>): Partial<Settings> {
   if (values.summarizeModel === "follow" || values.summarizeModel === "claude" || values.summarizeModel === "codex") result.summarizeModel = values.summarizeModel;
   if (values.summarizeOthers === "none" || values.summarizeOthers === "claude" || values.summarizeOthers === "codex") result.summarizeOthers = values.summarizeOthers;
   if (typeof values.prAlerts === "boolean") result.prAlerts = values.prAlerts;
+  // An accent this page does not know reads as the default.
+  if (values.accent !== undefined) result.accent = ACCENTS.includes(values.accent as Accent) ? (values.accent as Accent) : "cyan";
+  if (typeof values.glass === "boolean") result.glass = values.glass;
   return result;
 }
 
@@ -2307,6 +3094,22 @@ function readHosts(value: unknown): Record<string, string> {
   const hosts: Record<string, string> = {};
   if (isRecord(value)) for (const [threadId, hostId] of Object.entries(value)) if (isThreadId(threadId) && isRemoteHostId(hostId)) hosts[threadId] = hostId;
   return hosts;
+}
+
+/** The unseen news the snapshot sends: PRs and issues with an origin and news, others left out. */
+function readAlerts(value: unknown): RefView[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is RefView =>
+      isRecord(item) &&
+      typeof item.key === "string" &&
+      typeof item.number === "number" &&
+      isRecord(item.origin) &&
+      typeof item.origin.threadId === "string" &&
+      isRecord(item.activity) &&
+      typeof item.activity.at === "number" &&
+      typeof item.activity.reason === "string",
+  );
 }
 
 function readParents(value: unknown): Record<string, string> {

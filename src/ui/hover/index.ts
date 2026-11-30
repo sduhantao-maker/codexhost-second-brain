@@ -1,60 +1,50 @@
 /**
  * Sidebar hover card: resting the pointer on a conversation row for 0.4 s shows that
- * conversation's mainline (title, tags, milestones with the current one's tasks, child
- * conversations, its parent and main PRs or issues) beside the sidebar. While a row is hovered,
- * a small "◆ reached/total" badge sits next to the row's own pin and archive buttons.
- * See docs/superpowers/specs/2026-11-23-mainline-v2-design.md §6.
+ * conversation's glance card beside the sidebar: what it is, where it is now and what comes next,
+ * with its milestones, child conversations and PRs or issues one click away (card.ts). See
+ * docs/superpowers/specs/2026-11-30-terminal-style-design.md, "The hover card".
  *
  * Data comes from the backend's `conversation` method, per conversation, cached until the
  * controller reports a new snapshot version. From the card the user can open a child conversation
- * (with files uploaded along), ask for a summary and mark GitHub news seen; nothing here touches
- * the host's nodes: the card, the badge and the bells are overlays in a shadow root under body.
+ * (with files uploaded along), ask for a summary, handle spin-offs and mark GitHub news seen
+ * (session.ts); nothing here touches the host's nodes: the card and the news squares are overlays
+ * in a shadow root under body. The only thing drawn on a host row is the 6 px square in the empty
+ * strip left of the row's icon: nothing of the extension's ever sits over a row's title or buttons.
  *
- * A bell goes away only when the user acts on it, judged in the window where that happens: a click
- * (or Enter) on one of the conversation's rows while its bell or its card's news shows, "Got it" in
- * the card, "Open conversation" or "Got it" in the summary's list, or Go in the overview's PR tab.
- * Opening or switching conversations any other way leaves it. News whose conversation has no row
- * in sight here (in a collapsed group, scrolled away, not listed) is counted in one button at the
- * top of the sidebar, "🔔 N", which opens a list of it.
+ * A square goes away only when the user acts on it, judged in the window where that happens: a
+ * click (or Enter) on one of the conversation's rows while its square or its card's news shows,
+ * "Got it" in the card, "Open conversation" or "Got it" in the summary's list, or Go in the
+ * overview's PR tab. Opening or switching conversations any other way leaves it. News whose
+ * conversation has no row in sight here (in a collapsed group, scrolled away, not listed) is counted
+ * in one chip at the top of the sidebar, "■ N", which opens a list of it.
  *
  * While the card shows (or is about to, for the row under the pointer), the host's own preview of
  * the row is hidden: an attribute on the document root switches on a style rule for codexhost Web's
  * and Codex Desktop's previews (PREVIEW_CSS). For other nearby popups the card makes room.
  * Geometry alone cannot distinguish a preview from an interactive menu.
  *
+ * Once placed beside its row, the card stays where it is while its data arrives and while a section
+ * opens: it grows down as far as the window lets it and scrolls inside beyond that.
+ *
  * A conversation on another computer (codexhost Web shows those of the remote hosts paired with
  * it) is named with its host in every call; its card says which computer and whether it is
  * connected, and a child conversation opened from it opens there, without files: that computer
  * cannot read the files kept on this one.
  */
-import { ATTACH_MAX_FILE_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, attachmentKind, formatSize } from "../../core/attachments.js";
 import type { ConversationView } from "../../core/conversation-view.js";
-import { cleanText, isErrorCode } from "../../core/model.js";
 import type { RefView } from "../../core/refs.js";
-import { errorCodeOf, type ConversationParams } from "../../core/rpc.js";
+import type { ConversationParams, MutateV2Params } from "../../core/rpc.js";
 import { hostParams, type ControllerHandle, type LiveData, type SurfaceAdapter } from "../controller.js";
 import { adoptStyles, builder, documentStyles, type Builder } from "../dom.js";
-import { errorDetail, strings } from "../i18n.js";
 import { detectScheme } from "../theme.js";
-import { cardNodes, COMPOSE_IDLE, type CardActions, type CardContent, type ComposeState, type Expandable, type PendingFile, type SpawnTarget } from "./card.js";
-import {
-  badgeSpot,
-  boxOf,
-  CARD_WIDTH,
-  cardSpot,
-  hostContent,
-  hostPopup,
-  keepInside,
-  newsBadgeSpot,
-  onRowControl,
-  SUMMARY_BAND,
-  SUMMARY_SIZE,
-  summarySpot,
-  type Box,
-} from "./layout.js";
+import { applyLook } from "../tokens.js";
+import type { CardContent, Failure } from "./card.js";
+import { boxOf, CARD_WIDTH, cardSpot, hostContent, hostPopup, keepInside, newsBadgeSpot, onRowControl, SUMMARY_BAND, SUMMARY_SIZE, summarySpot, type Box } from "./layout.js";
+import { CardSession, describeError, Said } from "./session.js";
 import { hoverLocale, hoverStrings, type HoverStrings } from "./strings.js";
 import { HOVER_CSS } from "./styles.js";
-import { uploadFile } from "./upload.js";
+
+export { CONFIRM_MS } from "./session.js";
 
 /** How long the pointer rests on a row before the card shows. */
 export const SHOW_DELAY_MS = 400;
@@ -66,11 +56,6 @@ export const PREFETCH_DELAY_MS = 100;
 export const REBIND_MS = 1500;
 export const HOST_ATTRIBUTE = "data-codexhost-mainline-hover";
 const CACHE_LIMIT = 100;
-const ERROR_LENGTH = 80;
-/** How long a "open child conversation" button waits for its confirming second click. */
-export const CONFIRM_MS = 3000;
-/** After the window has the focus back from the file picker, this long for its answer. */
-const PICKER_GRACE_MS = 1000;
 /** A click counts for the row pressed this long before it at most. */
 const PRESS_MS = 5000;
 /** Clicking a row and the Enter that led to it count once. */
@@ -78,9 +63,13 @@ const ACTIVATED_MS = 1500;
 /** Opening a conversation from the summary's list waits this long at most for its news to be marked seen. */
 const SEEN_WAIT_MS = 1000;
 /** The list the summary opens. */
-const LIST_ID = "cxm-news-list";
+const LIST_ID = "sb-news-list";
 const LIST_WIDTH = 300;
 const LIST_GAP = 6;
+/** Space kept between the card and the window's bottom edge. */
+const EDGE = 8;
+/** However little room is left below it, the card keeps this much height and scrolls inside. */
+const MIN_CARD_HEIGHT = 160;
 /**
  * Where macOS draws a window's close, minimize and zoom buttons over Codex Desktop's page, in CSS
  * pixels: no element of the page shows them, so the summary is kept off this corner.
@@ -106,17 +95,6 @@ export const PREVIEW_CSS = `:root[${SUPPRESS_ATTRIBUTE}] body > [style*="--dsh-h
 /** A value for an attribute selector in double quotes. */
 const quoted = (value: string) => value.replace(/["\\]/gu, "\\$&");
 
-/** The upload stopped because the card closed. */
-class Stopped extends Error {}
-
-/** A pasted picture is called "image.png"; several in one go need names apart. */
-function pastedName(file: File, next: () => number): string {
-  const pasted = /^image\.(png|jpe?g|gif|webp|bmp|tiff?)$/iu.exec(file.name);
-  if (file.name && !pasted) return file.name;
-  const extension = pasted?.[1] ?? (file.type.startsWith("image/") ? file.type.slice(6).replace("jpeg", "jpg") : "bin");
-  return `pasted-${next()}.${extension}`;
-}
-
 interface Row {
   element: HTMLElement;
   threadId: string;
@@ -124,7 +102,7 @@ interface Row {
   hostId?: string;
   /** Where the row was when last measured; the host may swap the element for a new one meanwhile. */
   box: Box;
-  /** Its conversation's bell was in sight as the pointer came onto the row (it hides while the row is hovered). */
+  /** Its conversation's square was in sight as the pointer came onto the row (it hides while the row is hovered). */
   bell: boolean;
 }
 
@@ -157,20 +135,6 @@ function isConversationView(value: unknown): value is ConversationView {
   );
 }
 
-/**
- * One short line in the card's language: an error the backend names by its code in the capsule's
- * words (a missing conversation in the card's own); any other the first line of its message, cut short.
- */
-function shortError(error: unknown, t: HoverStrings): string {
-  const code = errorCodeOf(error);
-  const message = error instanceof Error ? error.message : String(error);
-  if (code === "NO_THREAD") return t.noThread;
-  if (isErrorCode(code)) return strings(t.locale).error(code, message);
-  const line = errorDetail(message).split("\n")[0]?.trim() ?? "";
-  const chars = Array.from(line);
-  return chars.length > ERROR_LENGTH ? `${chars.slice(0, ERROR_LENGTH - 1).join("")}…` : line || "?";
-}
-
 class SidebarHover {
   readonly #adapter: SurfaceAdapter;
   readonly #doc: Document;
@@ -179,16 +143,9 @@ class SidebarHover {
   readonly #host: HTMLElement;
   readonly #root: HTMLElement;
   readonly #card: HTMLElement;
-  readonly #badge: HTMLElement;
-  /** The file picker behind the card's 📎 button; outside the card, which is rebuilt all the time. */
-  readonly #picker: HTMLInputElement;
-  /**
-   * Tells screen readers that a button waits for its confirming click, or that a child is still
-   * opening; outside the card, so rebuilding the card does not take it away mid-sentence.
-   */
-  readonly #live: HTMLElement;
+  /** What the card shows and what the user does on it. */
+  readonly #session: CardSession;
   readonly #cleanup: Array<() => void> = [];
-  readonly #actions: CardActions;
   #sidebar: Element | null = null;
   #unbindSidebar: (() => void) | undefined;
   /** The row under the pointer. */
@@ -206,11 +163,13 @@ class SidebarHover {
   #cache = new Map<string, ConversationView>();
   /** Views of the previous version, shown until fresh ones arrive. */
   #stale = new Map<string, ConversationView>();
-  readonly #errors = new Map<string, string>();
+  readonly #errors = new Map<string, Failure>();
   readonly #pending = new Map<string, object>();
-  readonly #expanded = new Set<Expandable>();
-  /** What the card shows now, to skip rebuilding it when nothing changed. */
-  #rendered: { threadId: string; key: string } | null = null;
+  /**
+   * What the card was placed for: its conversation, the row's top, the host preview beside it and
+   * the window's height. While these stay the same, the card stays where it is.
+   */
+  #placed: string | null = null;
   /** The host's own preview of the row that the card sits beside, if any (only where hiding it did not work). */
   #beside: { element: Element; stop: () => void } | null = null;
   #overBeside = false;
@@ -221,42 +180,19 @@ class SidebarHover {
   /** Takes PREVIEW_CSS off the page again. */
   #removeStyles: (() => void) | undefined;
   readonly #controller: ControllerHandle;
-  /** Opening a child conversation from the card. */
-  #compose: ComposeState = COMPOSE_IDLE;
-  /** The files listed in #compose, by their id there. */
-  readonly #files = new Map<string, File>();
-  #fileSeq = 0;
-  /** The file picker is open: the window has lost the focus to it, and the card stays. */
-  #picking = false;
-  #pickTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Bumped when the card closes, which stops an upload under way. */
-  #uploadRun = 0;
-  #dragTimer: ReturnType<typeof setTimeout> | undefined;
-  #armTimer: ReturnType<typeof setTimeout> | undefined;
-  /**
-   * A child conversation codexhost had not answered for in time: what was asked, in which card. What
-   * was typed and attached stays until the conversation's view shows the child linked.
-   */
-  #awaiting: { threadId: string; target: SpawnTarget; run: number } | null = null;
-  /** A render put off while the user typed; done once the field loses focus. */
-  #renderLater = false;
-  /** Summaries asked for from the card, by conversation, and when. */
-  readonly #summarizing = new Map<string, number>();
-  /** The conversation whose summary was just refused: no model is set for its agent. Shown until the card closes. */
-  #summaryRefused: string | null = null;
-  /** A summary asked for that failed for another reason, and why. Shown until the card closes or the next try. */
-  #summaryFailed: { threadId: string; message: string } | null = null;
   /** Conversations with unseen GitHub news about PRs and issues they started, and how many. */
   #news = new Map<string, number>();
   /** That news, from the latest snapshot. */
   #alerts: RefView[] = [];
-  /** The bell on each such conversation's row in the sidebar. */
+  /** Conversations being summarized right now, whoever asked, from the latest snapshot. */
+  #summarizingNow = new Set<string>();
+  /** The square on each such conversation's row in the sidebar. */
   readonly #markers = new Map<string, HTMLElement>();
   /** The row pressed last, until its click. */
   #press: Press | null = null;
   /** The conversation whose news was last marked seen from its row, and when. */
   #activated: { threadId: string; at: number } | null = null;
-  /** "🔔 N" at the top of the sidebar: news whose conversation has no row in sight here. */
+  /** "■ N" at the top of the sidebar: news whose conversation has no row in sight here. */
   readonly #summary: HTMLButtonElement;
   /** The list the summary opens. */
   readonly #list: HTMLElement;
@@ -291,99 +227,48 @@ class SidebarHover {
     const shadow = this.#host.attachShadow({ mode: "open" });
     adoptStyles(shadow, HOVER_CSS);
     this.#card = h("div", { class: "card", attrs: { role: "dialog", hidden: "" } });
-    this.#badge = h("div", { class: "badge", attrs: { "aria-hidden": "true", hidden: "" } });
-    this.#picker = h("input", { class: "picker", attrs: { type: "file", multiple: "", hidden: "", tabindex: "-1", "aria-hidden": "true" } });
-    this.#live = h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
+    this.#session = new CardSession(
+      {
+        doc,
+        invoke: (method, params) => this.#adapter.invoke(method, params),
+        refresh: () => this.#controller.refresh(),
+        mutate: async (params: MutateV2Params) => {
+          await this.#adapter.invoke("mutate", { ...params, ...this.#onHost(params.threadId) });
+          await this.#controller.refresh();
+        },
+        onHost: (threadId) => this.#onHost(threadId),
+        open: (threadId, hostId) => {
+          try {
+            if (hostId) this.#adapter.openThread(threadId, hostId);
+            else this.#adapter.openThread(threadId);
+          } catch (error) {
+            console.warn("[mainline] could not open the conversation", error);
+          } finally {
+            this.#hide();
+          }
+        },
+        // Let the link open first; the card has done its job.
+        followed: () => {
+          this.#cancelHide();
+          this.#hideTimer = setTimeout(() => this.#hide(), 0);
+        },
+        redraw: (force) => this.#renderCard(false, force),
+        keep: () => this.#cancelHide(),
+        settled: () => {
+          if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
+        },
+      },
+      this.#card,
+    );
     this.#summary = h("button", {
       class: "summary",
       attrs: { type: "button", hidden: "", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-controls": LIST_ID },
       on: { click: () => this.#toggleList() },
     });
     this.#list = h("div", { class: "news-list", attrs: { id: LIST_ID, role: "dialog", hidden: "" } });
-    this.#root = h("div", { class: "root" }, this.#card, this.#badge, this.#summary, this.#list, this.#picker, this.#live);
+    this.#root = h("div", { class: "root" }, this.#card, this.#summary, this.#list, this.#session.picker, this.#session.live);
+    applyLook(this.#root, undefined);
     shadow.append(this.#root);
-
-    this.#actions = {
-      open: (threadId, hostId) => {
-        try {
-          if (hostId) this.#adapter.openThread(threadId, hostId);
-          else this.#adapter.openThread(threadId);
-        } catch (error) {
-          console.warn("[mainline] could not open the conversation", error);
-        } finally {
-          this.#hide();
-        }
-      },
-      expand: (what) => {
-        this.#expanded.add(what);
-        this.#renderCard();
-      },
-      // Let the link open first; the card has done its job.
-      followed: () => {
-        this.#cancelHide();
-        this.#hideTimer = setTimeout(() => this.#hide(), 0);
-      },
-      compose: (open) => {
-        clearTimeout(this.#armTimer);
-        this.#files.clear();
-        this.#setCompose({ ...COMPOSE_IDLE, open });
-        if (open) this.#focusField();
-      },
-      // Typing changes nothing on screen; the text is kept for the next render.
-      type: (text) => {
-        this.#compose = { ...this.#compose, text };
-      },
-      attach: () => {
-        if (this.#compose.busy) return;
-        // A child of a conversation on another computer opens there, where files kept here cannot be read.
-        if (this.#shown && this.#remote(this.#shown.threadId)) {
-          this.#setCompose({ ...this.#compose, open: true, notice: this.#strings().remoteFiles });
-          return;
-        }
-        // The window loses the focus to the picker: the card must not take that for leaving.
-        this.#picking = true;
-        clearTimeout(this.#pickTimer);
-        try {
-          this.#picker.click();
-        } catch {
-          this.#picking = false;
-        }
-      },
-      detach: (fileId) => {
-        if (this.#compose.busy) return;
-        this.#files.delete(fileId);
-        const { notice: _notice, ...rest } = this.#compose;
-        this.#setCompose({ ...rest, files: rest.files.filter((file) => file.id !== fileId) });
-      },
-      spawn: (target, key) => this.#spawn(target, key),
-      summarize: () => {
-        const threadId = this.#shown?.threadId;
-        if (!threadId) return;
-        this.#summaryRefused = null;
-        this.#summaryFailed = null;
-        this.#summarizing.set(threadId, Date.now());
-        this.#renderCard(false, true);
-        void Promise.resolve()
-          .then(() => this.#adapter.invoke("summarize", { threadId, ...this.#onHost(threadId) }))
-          .catch((error: unknown) => {
-            this.#summarizing.delete(threadId);
-            // Another agent's conversation with no model set for those: say so, and which setting decides.
-            // Any other cause the backend names (the mainlines are full, the data is busy) is said too.
-            const code = errorCodeOf(error);
-            if (this.#shown?.threadId === threadId) {
-              if (code === "NO_SUMMARIZER") this.#summaryRefused = threadId;
-              else if (isErrorCode(code)) this.#summaryFailed = { threadId, message: shortError(error, this.#strings()) };
-            }
-            this.#renderCard(false, true);
-          });
-      },
-      seen: (refKey) => {
-        void Promise.resolve()
-          .then(() => this.#adapter.invoke("refs.seen", { key: refKey }))
-          .then(() => this.#controller.refresh())
-          .catch(() => undefined);
-      },
-    };
 
     this.#listen(this.#card, "pointerenter", () => {
       this.#overCard = true;
@@ -398,11 +283,8 @@ class SidebarHover {
     // Leaving the field: catch up on what changed meanwhile, and go if the pointer has gone too.
     this.#listen(this.#card, "focusout", () => {
       setTimeout(() => {
-        if (this.#stopped || this.#typing()) return;
-        if (this.#renderLater) {
-          this.#renderLater = false;
-          this.#renderCard();
-        }
+        if (this.#stopped || this.#session.typing()) return;
+        this.#session.flush();
         if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
       }, 0);
     });
@@ -420,58 +302,10 @@ class SidebarHover {
     // Going to the background hides the card, unless the user is in the middle of a new problem:
     // picking files, fetching one to drop from another app, or sending them.
     this.#listen(doc, "visibilitychange", () => {
-      if (doc.visibilityState === "hidden" && !this.#holding()) this.#reset();
+      if (doc.visibilityState === "hidden" && !this.#session.holding()) this.#reset();
     });
     this.#listen(this.#win, "blur", () => {
-      if (!this.#holding()) this.#reset();
-    });
-    this.#listen(this.#picker, "change", () => {
-      this.#picking = false;
-      const files = [...(this.#picker.files ?? [])];
-      this.#picker.value = "";
-      this.#addFiles(files);
-    });
-    this.#listen(this.#picker, "cancel", () => {
-      this.#picking = false;
-    });
-    // Engines without the picker's "cancel" event: the focus coming back ends the picking soon after.
-    this.#listen(this.#win, "focus", () => {
-      if (!this.#picking) return;
-      clearTimeout(this.#pickTimer);
-      this.#pickTimer = setTimeout(() => (this.#picking = false), PICKER_GRACE_MS);
-    });
-    // A screenshot pasted into the field, or files dropped on the card, go with the new problem.
-    this.#listen(this.#card, "paste", (event) => {
-      const files = [...((event as ClipboardEvent).clipboardData?.files ?? [])];
-      if (!files.length || !this.#compose.open) return;
-      event.preventDefault();
-      this.#addFiles(files);
-    });
-    const dragging = (event: Event) => {
-      const transfer = (event as DragEvent).dataTransfer;
-      if (!transfer || !Array.from(transfer.types ?? []).includes("Files") || this.#compose.busy) return;
-      // Not offered for a conversation on another computer: dropping them says why (#addFiles).
-      if (this.#shown && this.#remote(this.#shown.threadId)) {
-        event.preventDefault();
-        return;
-      }
-      event.preventDefault();
-      transfer.dropEffect = "copy";
-      this.#cancelHide();
-      this.#card.setAttribute("data-dragging", this.#strings().dropHere);
-      // "dragover" keeps coming while the files are over the card; when it stops, they have left.
-      clearTimeout(this.#dragTimer);
-      this.#dragTimer = setTimeout(() => this.#card.removeAttribute("data-dragging"), 250);
-    };
-    this.#listen(this.#card, "dragenter", dragging);
-    this.#listen(this.#card, "dragover", dragging);
-    this.#listen(this.#card, "drop", (event) => {
-      clearTimeout(this.#dragTimer);
-      this.#card.removeAttribute("data-dragging");
-      const files = [...((event as DragEvent).dataTransfer?.files ?? [])];
-      if (!files.length) return;
-      event.preventDefault();
-      this.#addFiles(files);
+      if (!this.#session.holding()) this.#reset();
     });
     this.#listen(doc, "scroll", (event) => this.#onScroll(event), { capture: true, passive: true });
     this.#listen(this.#win, "resize", () => this.#onScroll(null));
@@ -487,6 +321,9 @@ class SidebarHover {
 
     this.#cleanup.push(
       controller.subscribe((version, data) => {
+        // The user's highlight colour and glass, as the settings say now.
+        applyLook(this.#root, data.settings);
+        this.#summarizingNow = new Set(data.summarizing ?? []);
         this.#onVersion(version);
         this.#onNews(data);
       }),
@@ -503,10 +340,7 @@ class SidebarHover {
   stop(): void {
     if (this.#stopped) return;
     this.#stopped = true;
-    this.#uploadRun += 1;
-    clearTimeout(this.#pickTimer);
-    clearTimeout(this.#dragTimer);
-    this.#files.clear();
+    this.#session.stop();
     clearTimeout(this.#showTimer);
     this.#cancelHide();
     clearTimeout(this.#prefetchTimer);
@@ -599,16 +433,16 @@ class SidebarHover {
     }
   }
 
-  /** Whether this conversation's bell is on screen in the sidebar now. */
+  /** Whether this conversation's square is on screen in the sidebar now. */
   #bellInSight(threadId: string): boolean {
     const marker = this.#markers.get(threadId);
     return Boolean(marker?.isConnected && !marker.hidden);
   }
 
   /**
-   * Whether the user can see that this conversation has news: its bell in the sidebar, or the news
-   * on top of its hover card. The bell hides while its row is hovered, so the row under the pointer
-   * counts when the bell was in sight as the pointer came onto it.
+   * Whether the user can see that this conversation has news: its square in the sidebar, or the
+   * news band of its hover card. The square hides while its row is hovered, so the row under the
+   * pointer counts when the square was in sight as the pointer came onto it.
    */
   #newsShowing(threadId: string): boolean {
     if (this.#bellInSight(threadId)) return true;
@@ -625,9 +459,9 @@ class SidebarHover {
   }
 
   /**
-   * A click that opens a conversation from its row while its bell or its card's news showed (as it
-   * was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks on
-   * the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
+   * A click that opens a conversation from its row while its square or its card's news showed (as
+   * it was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks
+   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
    */
   #onRowClick(event: MouseEvent): void {
     const press = this.#press;
@@ -670,11 +504,6 @@ class SidebarHover {
     return row?.hostId ? { hostId: row.hostId } : hostParams(this.#adapter, threadId);
   }
 
-  /** Whether a conversation runs on another computer. */
-  #remote(threadId: string): boolean {
-    return this.#onHost(threadId).hostId !== undefined;
-  }
-
   #onOver(event: Event): void {
     // Touch has no hover; a long press would only leave a card behind.
     if ((event as PointerEvent).pointerType === "touch") return;
@@ -695,7 +524,7 @@ class SidebarHover {
     this.#cancelHide();
     this.#pointerThread = found.threadId;
     // While the user types a new problem (or one is being opened), the card stays with its conversation.
-    if (this.#shown && this.#holding() && found.threadId !== this.#shown.threadId) {
+    if (this.#shown && this.#session.holding() && found.threadId !== this.#shown.threadId) {
       // The host's preview of this other row shows as usual: the card is not about this row.
       this.#suppress();
       return;
@@ -706,12 +535,11 @@ class SidebarHover {
       this.#suppress();
       return;
     }
-    // The bell hides once the pointer is on its conversation's row: note whether it was in sight first.
+    // The square hides once the pointer is on its conversation's row: note whether it was in sight first.
     const bell = this.#bellInSight(found.threadId) || (row?.threadId === found.threadId && row.bell);
     const hit: Row = { element: found.element, threadId: found.threadId, box: boxOf(found.element), bell, ...(found.hostId ? { hostId: found.hostId } : {}) };
     this.#row = hit;
     clearTimeout(this.#prefetchTimer);
-    this.#renderBadge();
     this.#placeMarkers();
     if (!this.#cache.has(hit.threadId)) this.#prefetchTimer = setTimeout(() => this.#load(hit.threadId), PREFETCH_DELAY_MS);
     if (this.#shown) {
@@ -734,7 +562,6 @@ class SidebarHover {
     clearTimeout(this.#prefetchTimer);
     this.#row = null;
     this.#pointerThread = overOtherSidebarItem ? undefined : null;
-    this.#badge.hidden = true;
     this.#placeMarkers();
     if (this.#shown && !this.#overCard) this.#scheduleHide();
     this.#suppress();
@@ -745,202 +572,8 @@ class SidebarHover {
     if (this.#hideTimer !== undefined) return;
     this.#hideTimer = setTimeout(() => {
       this.#hideTimer = undefined;
-      if (!this.#row && !this.#overCard && !this.#overBeside && !this.#holding()) this.#hide();
+      if (!this.#row && !this.#overCard && !this.#overBeside && !this.#session.holding()) this.#hide();
     }, HIDE_DELAY_MS);
-  }
-
-  /**
-   * The user is in the middle of a new problem: typing it, picking files for it or having added
-   * some, or opening the child conversation. The card stays with its conversation meanwhile.
-   */
-  #holding(): boolean {
-    return this.#compose.busy || this.#picking || this.#compose.files.length > 0 || this.#typing();
-  }
-
-  #focusField(): void {
-    const field = this.#card.querySelector<HTMLInputElement>("input.compose-input");
-    if (field && !field.disabled) {
-      field.focus();
-      field.setSelectionRange(field.value.length, field.value.length);
-    }
-  }
-
-  /** Adds picked, pasted or dropped files to the new problem, opening its field if need be. */
-  #addFiles(list: readonly File[]): void {
-    if (!this.#shown || this.#compose.busy || !list.length) return;
-    const t = this.#strings();
-    // A child of a conversation on another computer opens there, where files kept here cannot be read.
-    if (this.#remote(this.#shown.threadId)) {
-      const { result: _result, ...rest } = this.#compose;
-      const opening = !rest.open;
-      this.#setCompose({ ...rest, open: true, notice: t.remoteFiles });
-      if (opening) this.#focusField();
-      return;
-    }
-    const files = [...this.#compose.files];
-    let total = files.reduce((sum, file) => sum + file.size, 0);
-    let pasted = files.filter((file) => /^pasted-\d+\./u.test(file.name)).length;
-    let notice: string | undefined;
-    for (const file of list) {
-      if (files.length >= ATTACH_MAX_FILES) {
-        notice = t.tooMany(ATTACH_MAX_FILES);
-        break;
-      }
-      const name = pastedName(file, () => ++pasted);
-      if (file.size > ATTACH_MAX_FILE_BYTES) notice = t.tooLarge(name, formatSize(ATTACH_MAX_FILE_BYTES));
-      else if (total + file.size > ATTACH_MAX_TOTAL_BYTES) notice = t.tooMuch(formatSize(ATTACH_MAX_TOTAL_BYTES));
-      else {
-        const id = `f${++this.#fileSeq}`;
-        this.#files.set(id, file);
-        files.push({ id, name, size: file.size, kind: attachmentKind(name, file.type) });
-        total += file.size;
-      }
-    }
-    const { result: _result, notice: _notice, ...rest } = this.#compose;
-    const opening = !rest.open;
-    this.#setCompose({ ...rest, open: true, files, armed: null, ...(notice ? { notice } : {}) });
-    if (opening) this.#focusField();
-  }
-
-  /** Sends the files of the new problem to the backend, keeping the button's percentage current. */
-  async #upload(files: readonly PendingFile[], run: number): Promise<string[]> {
-    const total = files.reduce((sum, file) => sum + file.size, 0);
-    let sent = 0;
-    let shown = 0;
-    const ids: string[] = [];
-    for (const pending of files) {
-      const file = this.#files.get(pending.id);
-      if (!file) throw new Stopped();
-      const id = await uploadFile(this.#adapter.invoke.bind(this.#adapter), file, pending.name, (bytes) => {
-        if (run !== this.#uploadRun) throw new Stopped();
-        sent += bytes;
-        const percent = total ? Math.min(99, Math.floor((sent / total) * 100)) : 99;
-        if (percent !== shown) {
-          shown = percent;
-          this.#setCompose({ ...this.#compose, uploading: percent });
-        }
-      });
-      if (run !== this.#uploadRun) throw new Stopped();
-      ids.push(id);
-    }
-    return ids;
-  }
-
-  #typing(): boolean {
-    const active = this.#host.shadowRoot?.activeElement;
-    return active?.tagName === "INPUT" && this.#card.contains(active);
-  }
-
-  /** Says `text` to screen readers once; the same text again is not repeated. */
-  #say(text: string): void {
-    if (this.#live.textContent !== text) this.#live.textContent = text;
-  }
-
-  /**
-   * A child codexhost had not answered for in time shows up in its parent's view, linked: the card
-   * says it opened, and what was typed and attached for it goes, as when codexhost answers at once.
-   */
-  #linked(threadId: string, view: ConversationView): void {
-    const awaiting = this.#awaiting;
-    if (!awaiting || awaiting.threadId !== threadId) return;
-    const { target } = awaiting;
-    let text = "";
-    try {
-      text = cleanText(target.text);
-    } catch {
-      // Nothing to match by text: only a spin-off's id can tell.
-    }
-    const spinoff = view.spinoffs.find(
-      (item) => item.state === "spawned" && item.childThreadId && ("spinoffId" in target ? item.id === target.spinoffId : item.text === text),
-    );
-    if (!spinoff?.childThreadId) return;
-    this.#awaiting = null;
-    if (this.#shown?.threadId !== threadId || awaiting.run !== this.#uploadRun) return;
-    const childHost = this.#onHost(threadId).hostId;
-    const opened = { ok: true as const, childThreadId: spinoff.childThreadId, title: target.text, ...(childHost ? { hostId: childHost } : {}) };
-    if ("spinoffId" in target) {
-      const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-      this.#compose = { ...rest, busy: false, armed: null, result: opened };
-    } else {
-      this.#files.clear();
-      this.#compose = { ...COMPOSE_IDLE, result: opened };
-    }
-  }
-
-  #setCompose(next: ComposeState): void {
-    this.#compose = next;
-    this.#renderCard(false, true);
-  }
-
-  /** The first click arms the button for a few seconds; a second click opens the child conversation. */
-  #spawn(target: SpawnTarget, key: string): void {
-    const shown = this.#shown;
-    if (!shown || this.#compose.busy) return;
-    clearTimeout(this.#armTimer);
-    if (this.#compose.armed !== key) {
-      const { result: _previous, ...rest } = this.#compose;
-      this.#setCompose({ ...rest, armed: key });
-      this.#armTimer = setTimeout(() => {
-        if (this.#compose.armed === key && !this.#compose.busy) this.#setCompose({ ...this.#compose, armed: null });
-      }, CONFIRM_MS);
-      return;
-    }
-    const threadId = shown.threadId;
-    // On another computer the child opens there too: the call names the host, and no files go along.
-    const host = this.#onHost(threadId);
-    // The files go with a new problem only; a spin-off noted earlier is opened as it is.
-    const files = "spinoffId" in target || host.hostId ? [] : this.#compose.files;
-    const run = this.#uploadRun;
-    const { notice: _notice, ...composing } = this.#compose;
-    this.#setCompose({ ...composing, busy: true, ...(files.length ? { uploading: 0 } : {}) });
-    Promise.resolve()
-      .then(() => (files.length ? this.#upload(files, run) : []))
-      .then((attachments) => {
-        if (attachments.length) {
-          const { uploading: _done, ...rest } = this.#compose;
-          this.#setCompose(rest);
-        }
-        const params =
-          "spinoffId" in target
-            ? { threadId, spinoffId: target.spinoffId, ...host }
-            : { threadId, text: target.text, ...(attachments.length ? { attachments } : {}), ...host };
-        return this.#adapter.invoke("spawn", params);
-      })
-      .then((result) => {
-        const answer = result as { childThreadId?: unknown; hostId?: unknown } | null;
-        const childThreadId = answer?.childThreadId;
-        if (typeof childThreadId !== "string" || !childThreadId) throw new Error(this.#strings().badResponse);
-        if (this.#shown?.threadId !== threadId || run !== this.#uploadRun) return;
-        this.#awaiting = null;
-        // Opened on the parent's computer: "Open" names that host.
-        const childHost = typeof answer?.hostId === "string" ? answer.hostId : host.hostId;
-        const opened = { ok: true as const, childThreadId, title: target.text, ...(childHost ? { hostId: childHost } : {}) };
-        if ("spinoffId" in target) {
-          // A spin-off was opened: what is typed and attached for a new problem stays.
-          const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-          this.#setCompose({ ...rest, busy: false, armed: null, result: opened });
-        } else {
-          this.#files.clear();
-          this.#setCompose({ ...COMPOSE_IDLE, result: opened });
-        }
-      })
-      .catch((error: unknown) => {
-        // Closed meanwhile: nothing is left to tell.
-        if (error instanceof Stopped || this.#shown?.threadId !== threadId || run !== this.#uploadRun) return;
-        const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-        if (errorCodeOf(error) === "PENDING") {
-          // No answer from codexhost in time: the child goes on opening in the background. Nothing
-          // failed, so nothing is cleared yet: the text and files stay until the child shows up.
-          this.#awaiting = { threadId, target, run };
-          this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, pending: true, message: this.#strings().spawnPending } });
-          return;
-        }
-        this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, message: shortError(error, this.#strings()) } });
-      })
-      .finally(() => {
-        void this.#controller.refresh();
-        if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
-      });
   }
 
   /**
@@ -977,7 +610,7 @@ class SidebarHover {
     this.#hideTimer = undefined;
   }
 
-  /** Keeps the card, the badge and the bells on their rows while the sidebar scrolls; other scrolling is ignored. */
+  /** Keeps the card and the squares on their rows while the sidebar scrolls; other scrolling is ignored. */
   #onScroll(event: Event | null): void {
     const element = this.#shown?.element ?? this.#row?.element ?? (this.#news.size ? this.#sidebar : null);
     if (!element || this.#framePending) return;
@@ -1005,7 +638,6 @@ class SidebarHover {
       if (area.height > 0 && (row.bottom <= area.top || row.top >= area.bottom)) this.#hide();
       else this.#placeCard();
     }
-    if (this.#row) this.#renderBadge();
   }
 
   /** Hides everything at once, as when the page goes to the background. */
@@ -1014,7 +646,6 @@ class SidebarHover {
     clearTimeout(this.#prefetchTimer);
     this.#row = null;
     this.#pointerThread = null;
-    this.#badge.hidden = true;
     if (!this.#list.hidden) this.#closeList(false);
     this.#suppress();
   }
@@ -1051,7 +682,7 @@ class SidebarHover {
     }
     request
       .then(
-        (result) => this.#settle(threadId, generation, token, isConversationView(result) ? result : new Error(this.#strings().badResponse)),
+        (result) => this.#settle(threadId, generation, token, isConversationView(result) ? result : new Said(this.#strings().badResponse)),
         (error: unknown) => this.#settle(threadId, generation, token, error instanceof Error ? error : new Error(String(error))),
       )
       .catch((error: unknown) => console.warn("[mainline] hover card", error));
@@ -1064,9 +695,9 @@ class SidebarHover {
       // An answer from before the latest version: still better than "loading" until the fresh one arrives.
       if (outcome instanceof Error || this.#cache.has(threadId)) return;
       this.#stale.set(threadId, outcome);
-    } else if (outcome instanceof Error) this.#errors.set(threadId, shortError(outcome, this.#strings()));
+    } else if (outcome instanceof Error) this.#errors.set(threadId, describeError(outcome, this.#strings()));
     else {
-      this.#linked(threadId, outcome);
+      this.#session.linked(threadId, outcome);
       this.#cache.delete(threadId);
       this.#cache.set(threadId, outcome);
       if (this.#cache.size > CACHE_LIMIT) {
@@ -1077,7 +708,6 @@ class SidebarHover {
       this.#errors.delete(threadId);
     }
     if (this.#shown?.threadId === threadId) this.#renderCard();
-    if (this.#row?.threadId === threadId) this.#renderBadge();
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1106,13 +736,8 @@ class SidebarHover {
     const switching = this.#shown?.threadId !== hit.threadId;
     this.#shown = hit;
     if (switching) {
-      this.#expanded.clear();
-      this.#rendered = null;
-      clearTimeout(this.#armTimer);
-      this.#uploadRun += 1;
-      this.#files.clear();
-      this.#compose = COMPOSE_IDLE;
-      this.#awaiting = null;
+      this.#session.show(hit.threadId);
+      this.#placed = null;
     }
     this.#mount();
     this.#card.hidden = false;
@@ -1127,88 +752,33 @@ class SidebarHover {
     this.#cancelHide();
     this.#overCard = false;
     this.#bridge(null);
-    clearTimeout(this.#armTimer);
-    clearTimeout(this.#dragTimer);
-    this.#card.removeAttribute("data-dragging");
     // Closing the card drops its files and stops an upload under way.
-    this.#uploadRun += 1;
-    this.#files.clear();
-    this.#picking = false;
-    this.#compose = COMPOSE_IDLE;
-    this.#awaiting = null;
-    this.#say("");
-    this.#renderLater = false;
-    this.#summaryRefused = null;
-    this.#summaryFailed = null;
-    if (!this.#shown) {
+    const shown = this.#shown;
+    this.#session.close();
+    this.#placed = null;
+    if (!shown) {
       this.#suppress();
       return;
     }
     this.#shown = null;
-    this.#rendered = null;
     this.#card.hidden = true;
-    this.#card.replaceChildren();
     // The card is gone: the host's own previews show again as usual.
     this.#suppress();
   }
 
-  /** Rebuilds the card when what it shows changed; `force` also while the user types in it. */
+  /** Draws the card for the conversation it shows; `force` also while the user types in it. */
   #renderCard(fromTop = false, force = false): void {
     const shown = this.#shown;
     if (!shown) return;
-    const typing = this.#typing();
-    if (typing && !force) {
-      // Rebuilding now would take the field (and the caret) away from the user.
-      this.#renderLater = true;
-      this.#placeCard();
-      return;
-    }
     const threadId = shown.threadId;
     const view = this.#viewOf(threadId);
     const error = this.#errors.get(threadId);
-    const content: CardContent = view ? { kind: "view", view } : error !== undefined ? { kind: "error", message: error } : { kind: "loading" };
-    const t = this.#strings();
-    const result = this.#compose.result;
-    this.#say(this.#compose.armed !== null && !this.#compose.busy ? t.armed(t.spawnChild) : result && !result.ok && result.pending ? result.message : "");
-    const { text: _typed, ...compose } = this.#compose;
-    // Asked for a summary: "summarizing" until a newer one arrives (or a few minutes pass).
-    const asked = this.#summarizing.get(threadId);
-    const summarizing = asked !== undefined && (view?.summary?.at ?? 0) < asked && Date.now() - asked < 3 * 60_000;
-    if (asked !== undefined && !summarizing) this.#summarizing.delete(threadId);
-    const refused = this.#summaryRefused === threadId;
-    const failed = this.#summaryFailed?.threadId === threadId ? this.#summaryFailed.message : undefined;
-    const remote = this.#remote(threadId);
-    const key = `${t.locale}|${[...this.#expanded].sort().join(",")}|${JSON.stringify(compose)}|${summarizing}|${refused}|${failed ?? ""}|${remote}|${JSON.stringify(content)}`;
-    if (this.#rendered?.threadId !== threadId || this.#rendered.key !== key) {
-      const scroll = fromTop ? 0 : this.#card.scrollTop;
-      let nodes: Node[];
-      try {
-        nodes = cardNodes(content, {
-          h: this.#h,
-          t,
-          now: Date.now(),
-          expanded: this.#expanded,
-          actions: this.#actions,
-          compose: this.#compose,
-          summarizing,
-          summaryRefused: refused,
-          ...(failed ? { summaryFailed: failed } : {}),
-          remote,
-        });
-      } catch (error) {
-        nodes = cardNodes(
-          { kind: "error", message: shortError(error, t) },
-          { h: this.#h, t, now: Date.now(), expanded: this.#expanded, actions: this.#actions, compose: this.#compose },
-        );
-      }
-      this.#card.replaceChildren(...nodes);
-      this.#card.scrollTop = scroll;
-      // The field was rebuilt under the user's hands: give it the focus and the caret back.
-      if (typing) this.#focusField();
-      this.#card.setAttribute("aria-label", view?.title ?? t.loading);
-      this.#card.setAttribute("data-thread", threadId);
-      this.#rendered = { threadId, key };
-    }
+    const content: CardContent = view
+      ? { kind: "view", view }
+      : error !== undefined
+        ? { kind: "error", message: error.message, ...(error.cause ? { cause: error.cause } : {}) }
+        : { kind: "loading" };
+    this.#session.render(threadId, content, { fromTop, force, summarizing: this.#summarizingNow.has(threadId) });
     this.#placeCard();
   }
 
@@ -1231,7 +801,7 @@ class SidebarHover {
   #suppress(): void {
     const shown = this.#shown;
     const on = !this.#stopped && (shown
-      ? this.#pointerThread === shown.threadId || (this.#pointerThread === null && (this.#overCard || !this.#holding()))
+      ? this.#pointerThread === shown.threadId || (this.#pointerThread === null && (this.#overCard || !this.#session.holding()))
       : this.#showTimer !== undefined && this.#row !== null && this.#pointerThread === this.#row.threadId);
     if (on !== this.#suppressing) {
       this.#suppressing = on;
@@ -1239,27 +809,53 @@ class SidebarHover {
     }
   }
 
+  /**
+   * Places the card beside its row, reading the card's size so that it stays inside the window; then
+   * it stays there while its data arrives and while a section opens (and while the pointer is on it
+   * or the user types in it), and only grows down as far as the window lets it, scrolling inside
+   * beyond that. It moves when its row moves or a host preview comes or goes beside it.
+   */
   #placeCard(): void {
     const shown = this.#shown;
     if (!shown) return;
     // A row the host has swapped for a new element: its last known place stands in until the pointer moves on.
     if (shown.element.isConnected) shown.box = boxOf(shown.element);
-    const sidebar = this.#sidebar?.isConnected ? boxOf(this.#sidebar) : null;
-    const popup = hostPopup(this.#doc, shown.box, sidebar, (element) => element === this.#host || element.hasAttribute("data-codexhost-mainline"));
-    const size = { width: this.#card.offsetWidth || CARD_WIDTH, height: this.#card.offsetHeight || 0 };
     const viewport = { width: this.#win.innerWidth, height: this.#win.innerHeight };
-    if ((this.#overCard || this.#holding()) && this.#card.style.left) {
-      // The user is pointing at the card or typing in it: it stays put, only kept inside the window as it grows.
-      this.#card.style.top = `${keepInside(parseFloat(this.#card.style.top) || 0, size.height, viewport)}px`;
+    if ((this.#overCard || this.#session.holding()) && this.#card.style.left) {
+      // The user is pointing at the card or typing in it: it stays put.
+      this.#fit(viewport);
       return;
     }
+    const sidebar = this.#sidebar?.isConnected ? boxOf(this.#sidebar) : null;
+    const popup = hostPopup(this.#doc, shown.box, sidebar, (element) => element === this.#host || element.hasAttribute("data-codexhost-mainline"));
     this.#bridge(popup);
-    const spot = cardSpot(shown.box, sidebar, size, viewport, popup ? boxOf(popup) : null);
+    const beside = popup ? boxOf(popup) : null;
+    const placing = [shown.threadId, Math.round(shown.box.top), Math.round(shown.box.left), beside ? [beside.left, beside.top, beside.width, beside.height].map(Math.round).join(",") : "", viewport.width, viewport.height].join("|");
+    if (placing === this.#placed && this.#card.style.left) {
+      this.#fit(viewport);
+      return;
+    }
+    // Measured at its full height, so that the place found fits all of it where the window allows.
+    this.#card.style.maxHeight = "";
+    const size = { width: this.#card.offsetWidth || CARD_WIDTH, height: this.#card.offsetHeight || 0 };
+    const spot = cardSpot(shown.box, sidebar, size, viewport, beside);
     // For diagnosis: whether the card made room for a host preview, and what kind.
     this.#card.toggleAttribute("data-beside", popup !== null);
     if (popup) this.#card.setAttribute("data-beside", popup.closest("[popover]") ? "popover" : "fixed");
     this.#card.style.left = `${spot.left}px`;
     this.#card.style.top = `${spot.top}px`;
+    this.#placed = placing;
+    this.#fit(viewport);
+  }
+
+  /** Keeps the card inside the window where it is: as tall as the room below it, scrolling inside when it needs more. */
+  #fit(viewport: { height: number }): void {
+    const top = parseFloat(this.#card.style.top) || 0;
+    const room = Math.max(MIN_CARD_HEIGHT, Math.floor(viewport.height - EDGE - top));
+    const value = `${room}px`;
+    if (this.#card.style.maxHeight !== value) this.#card.style.maxHeight = value;
+    // A window too short for even that: the card moves up as far as it must.
+    if (top + Math.min(room, this.#card.offsetHeight || 0) > viewport.height - EDGE) this.#card.style.top = `${keepInside(top, Math.min(room, this.#card.offsetHeight || 0), viewport)}px`;
   }
 
   /** Which conversations have unseen GitHub news, from the latest snapshot. */
@@ -1276,10 +872,10 @@ class SidebarHover {
   }
 
   /**
-   * A bell on the sidebar row of each conversation with unseen GitHub news, so a maintainer's
-   * reply points at the conversation it belongs to; the hovered row shows its card instead. News
-   * whose conversation has no row in sight goes to the summary at the top of the sidebar.
-   * `relayout`: the summary's place is worked out again even if the sidebar did not move.
+   * A 6 px square on the sidebar row of each conversation with unseen GitHub news, so a
+   * maintainer's reply points at the conversation it belongs to; the hovered row shows its card
+   * instead. News whose conversation has no row in sight goes to the summary at the top of the
+   * sidebar. `relayout`: the summary's place is worked out again even if the sidebar did not move.
    */
   #placeMarkers(relayout = false): void {
     if (this.#stopped) return;
@@ -1305,13 +901,11 @@ class SidebarHover {
       }
       if (!marker) {
         this.#mount();
+        // Just the square, however many news there are: the hover card lists them.
         marker = this.#h("div", { class: "news-marker", attrs: { "data-thread": threadId, "aria-hidden": "true" } });
         this.#root.append(marker);
         this.#markers.set(threadId, marker);
       }
-      // Just the bell, however many news there are: the hover card lists them.
-      const label = "🔔";
-      if (marker.textContent !== label) marker.textContent = label;
       marker.setAttribute("data-count", String(count));
       marker.title = t.news;
       marker.style.left = `${spot.x}px`;
@@ -1323,7 +917,7 @@ class SidebarHover {
   }
 
   /**
-   * "🔔 N" at the top of the sidebar, N being the news whose conversation has no row in sight here
+   * "■ N" at the top of the sidebar, N being the news whose conversation has no row in sight here
    * (in a collapsed group, scrolled away, or not listed): a button that opens the list of it. It
    * sits where it covers none of the host's text or buttons (see summarySpot).
    */
@@ -1340,10 +934,10 @@ class SidebarHover {
     const t = this.#strings();
     const label = t.summary(count);
     if (this.#summary.getAttribute("data-count") !== String(count) || this.#summary.getAttribute("aria-label") !== label) {
-      this.#summary.replaceChildren(this.#h("span", { class: "summary-bell", text: "🔔", attrs: { "aria-hidden": "true" } }), this.#h("span", { text: String(count) }));
+      this.#summary.replaceChildren(this.#h("span", { class: "pix", attrs: { "aria-hidden": "true" } }), this.#h("span", { class: "count", text: String(count) }));
       this.#summary.setAttribute("data-count", String(count));
       this.#summary.setAttribute("aria-label", label);
-      this.#summary.title = t.summaryTip(count);
+      this.#summary.title = t.summary(count);
     }
     if (this.#summary.hidden) {
       this.#mount();
@@ -1435,7 +1029,7 @@ class SidebarHover {
     const h = this.#h;
     this.#list.setAttribute("aria-label", t.news);
     this.#list.replaceChildren(
-      h("div", { class: "section-title" }, h("span", { text: t.news })),
+      h("div", { class: "section-title" }, h("span", { class: "pix", attrs: { "aria-hidden": "true" } }), h("span", { text: t.news })),
       h("ul", { class: "news-items" }, ...this.#unplaced.map((ref) => this.#listItem(ref, t, now))),
     );
     if (!focused) return;
@@ -1507,31 +1101,5 @@ class SidebarHover {
       .then(() => this.#adapter.invoke("refs.seen", { key: ref.key }))
       .then(() => this.#controller.refresh())
       .catch(() => undefined);
-  }
-
-  /** "◆ reached/total" beside the hovered row's own buttons, for conversations with milestones. */
-  #renderBadge(): void {
-    const row = this.#row;
-    const progress = row ? this.#viewOf(row.threadId)?.progress : undefined;
-    if (!row || !progress || !(progress.total > 0) || !row.element.isConnected) {
-      this.#badge.hidden = true;
-      return;
-    }
-    const spot = badgeSpot(row.element, this.#sidebar);
-    if (!spot) {
-      this.#badge.hidden = true;
-      return;
-    }
-    if (this.#badge.hidden) this.#mount();
-    const text = `${progress.done}/${progress.total}`;
-    if (this.#badge.getAttribute("data-progress") !== text) {
-      this.#badge.replaceChildren(this.#h("span", { class: "diamond", text: "◆" }), this.#h("span", { class: "count", text }));
-      this.#badge.setAttribute("data-progress", text);
-    }
-    this.#badge.toggleAttribute("data-complete", progress.done >= progress.total);
-    this.#badge.setAttribute("data-thread", row.threadId);
-    this.#badge.style.left = `${spot.x}px`;
-    this.#badge.style.top = `${spot.y}px`;
-    this.#badge.hidden = false;
   }
 }

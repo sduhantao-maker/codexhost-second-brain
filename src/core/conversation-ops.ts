@@ -463,9 +463,22 @@ export function includeInSummaries(state: StateV2, threadId: string): boolean {
   return true;
 }
 
-/** Remembers the latest user message of a window, without attachment lists or secrets. Returns false for empty messages. */
+/**
+ * A message the host wrote into the conversation, not the user: codexhost telling it that a Thread
+ * it watches stopped ("[codexhost thread watch] Read each Thread's result, …"). Only at the very
+ * start of a message; the user quoting those words is a request.
+ */
+export function isHostNotice(text: string): boolean {
+  return /^\s*\[codexhost thread watch\]/u.test(text);
+}
+
+/**
+ * Remembers the latest user message of a window, without attachment lists or secrets. Returns
+ * false for empty messages and for messages the host sent (`isHostNotice`): the user's last
+ * request stands.
+ */
 export function recordPromptV2(state: StateV2, threadId: string, text: string, ctx: V2Context): boolean {
-  if (!isThreadId(threadId)) return false;
+  if (!isThreadId(threadId) || isHostNotice(text)) return false;
   let clean: string;
   try {
     // requestOf masks secrets before the text is cut to length here, so no part of one is kept;
@@ -597,10 +610,12 @@ export const STALE_AFTER_MS = 7 * DAY;
 const sameTitle = (a: string, b: string) => a.replace(/\s+/gu, "").toLowerCase() === b.replace(/\s+/gu, "").toLowerCase();
 
 /**
- * Applies a model summary. Parts the user edited by hand (pinned) stay as they are. Milestones keep
- * their ids, tasks and dates when the model keeps their titles; tasks of milestones the model
- * dropped move on with the work. A conversation without a mainline gets one; an old one is marked
- * paused or done. The task in progress, spin-offs and links stay the agent's.
+ * Applies a model summary. Parts the user edited by hand (pinned) stay as they are. The model's
+ * tags (0 to 2 shared ones, see readSummary) replace the tags of earlier summaries, one-off ones
+ * included; tags the user set by hand stay, all of them. Milestones keep their ids, tasks and dates
+ * when the model keeps their titles; tasks of milestones the model dropped move on with the work.
+ * A conversation without a mainline gets one; an old one is marked paused or done. The task in
+ * progress, spin-offs and links stay the agent's.
  */
 export function applySummary(
   state: StateV2,

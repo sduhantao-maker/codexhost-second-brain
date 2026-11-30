@@ -17,7 +17,7 @@
  */
 import { shortHost } from "../core/hosts.js";
 import { requestOf } from "../core/model.js";
-import { addMention, extractLinks, folderName, pruneThreads, type Link, type Mention, type RefIndex, type ScanRecord } from "../core/refs.js";
+import { addMention, extractLinks, folderName, pruneThreads, REF_LIMITS, type Link, type Mention, type RefIndex, type ScanRecord } from "../core/refs.js";
 import { readIndex, updateIndex, type RefsPaths } from "../node/refs-store.js";
 import { HttpError, type ApiTurn, type ExternalApi, type ListedThread } from "./external-api.js";
 import type { Log } from "./log.js";
@@ -348,7 +348,7 @@ export class Scanner {
           .replace(/\s+/gu, " ")
           .trim()
       : "";
-    const keptFirst = known?.firstPrompt ?? (firstPrompt ? Array.from(firstPrompt).slice(0, 200).join("") : undefined);
+    const keptFirst = known?.firstPrompt ?? (firstPrompt ? Array.from(firstPrompt).slice(0, REF_LIMITS.firstPrompt).join("") : undefined);
     const cwd = thread.cwd ? folderName(thread.cwd) : known?.cwd ? folderName(known.cwd) : "";
     const harnessId = thread.harnessId ?? known?.harnessId;
     const record: ScanRecord = {

@@ -1,63 +1,56 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="516" viewBox="0 0 880 516">
-  <!-- How Second Brain works. Diagram palette: blue #3B6EF6 to #1E41B0, white, amber
-       #FBBF24 (the current milestone). Text in the system fonts; npm run screenshots draws it as
-       the PNG of the same name (at 2x). The examples are made up (a web shop, acme/shop-web). -->
+  <!-- How Second Brain works. The colors are the 0.11 --sb-* tokens (src/ui/tokens.ts), solid, with
+       the default highlight (cyan): a calm light page and cards with hairlines, one highlight #0e728e;
+       step 2's mainline card uses the dark set (#21252b, highlight #5cc8d6). Structure (labels, counts, states) in monospace, titles and
+       sentences in the system font; npm run screenshots draws it as the PNG of the same name (at 2x).
+       The examples are made up (a web shop, acme/shop-web). -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f7f8fb"/>
-      <stop offset="1" stop-color="#eef1f6"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="1" cy="0" r="0.85">
-      <stop offset="0" stop-color="#3B6EF6" stop-opacity="0.11"/>
-      <stop offset="1" stop-color="#3B6EF6" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3B6EF6"/>
-      <stop offset="1" stop-color="#1E41B0"/>
-    </linearGradient>
-    <filter id="card" x="-10%" y="-10%" width="120%" height="135%">
-      <feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.08"/>
+    <filter id="float" x="-10%" y="-10%" width="120%" height="135%">
+      <feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#0f172a" flood-opacity="0.08"/>
     </filter>
     <filter id="lift" x="-12%" y="-12%" width="124%" height="140%">
-      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#1E41B0" flood-opacity="0.3"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0f172a" flood-opacity="0.22"/>
     </filter>
     <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="9" markerHeight="9" orient="auto">
-      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#3B6EF6" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#0e728e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
   </defs>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; fill: #1f2328; }
-    .step { font-size: 13px; font-weight: 600; fill: #1E41B0; }
-    .num { font-size: 11px; font-weight: 700; fill: #fff; }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+    .step { font-size: 13px; font-weight: 600; }
+    .num { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 600; fill: #fff; }
     .h { font-size: 13.5px; font-weight: 600; }
-    .c { font-size: 11.5px; fill: #5f6670; }
+    .c { font-size: 11.5px; fill: #5b6673; }
     .s { font-size: 11px; }
-    .w { fill: #fff; }
-    .box { fill: #fff; stroke: #0f172a; stroke-opacity: 0.08; }
-    .panel { fill: #f4f5f8; }
-    .bar { fill: #e1e5ec; }
-    .flow { fill: none; stroke: #3B6EF6; stroke-width: 1.7; stroke-linecap: round; }
+    .m { fill: #5b6673; }
+    .a { fill: #0e728e; }
+    .d { fill: #dcdfe4; }
+    .dm { fill: #9aa2b1; }
+    .box { fill: #f4f4f1; stroke: #dad9d3; }
+    .panel { fill: #ebebe7; }
+    .bar { fill: #dad9d3; }
+    .flow { fill: none; stroke: #0e728e; stroke-width: 1.5; stroke-linecap: round; }
   </style>
 
-  <rect width="880" height="516" fill="url(#bg)"/>
-  <rect width="880" height="516" fill="url(#glow)"/>
+  <rect width="880" height="516" fill="#ebebe7"/>
 
   <!-- 1 Work in a conversation -->
-  <circle cx="33" cy="28" r="9" fill="url(#tile)"/>
+  <rect x="24" y="19" width="18" height="18" rx="3" fill="#0e728e"/>
   <text class="num" x="33" y="32" text-anchor="middle">1</text>
-  <text class="step" x="49" y="32.5">Work in a conversation</text>
+  <text class="step" x="50" y="32.5">Work in a conversation</text>
   <g transform="translate(24 46)">
-    <rect class="box" width="200" height="224" rx="14" filter="url(#card)"/>
+    <rect class="box" width="200" height="224" rx="6" filter="url(#float)"/>
     <text x="16" y="27" style="font-size: 12px; font-weight: 600">Login bug on phones</text>
-    <path d="M0 42H200" stroke="#0f172a" stroke-opacity="0.07"/>
-    <rect x="38" y="58" width="150" height="26" rx="13" fill="#eef1f6"/>
+    <path d="M0 42.5H200" stroke="#dad9d3"/>
+    <rect x="38" y="58" width="150" height="26" rx="8" fill="#e9e9e4"/>
     <text class="s" x="50" y="75">Login buttons are off</text>
-    <rect class="bar" x="16" y="100" width="168" height="7" rx="3.5"/>
-    <rect class="bar" x="16" y="114" width="150" height="7" rx="3.5"/>
-    <rect class="bar" x="16" y="128" width="96" height="7" rx="3.5"/>
-    <rect x="16" y="146" width="62" height="21" rx="10.5" fill="#3B6EF6" fill-opacity="0.11"/>
-    <text class="s" x="27" y="160.5" style="font-weight: 600; fill: #2552d8">PR #42</text>
-    <rect x="72" y="182" width="116" height="26" rx="13" fill="#eef1f6"/>
+    <rect class="bar" x="16" y="100" width="168" height="7" rx="1.5"/>
+    <rect class="bar" x="16" y="114" width="150" height="7" rx="1.5"/>
+    <rect class="bar" x="16" y="128" width="96" height="7" rx="1.5"/>
+    <rect x="16" y="146" width="58" height="21" rx="3" fill="#0e728e" fill-opacity="0.1"/>
+    <text class="s mono a" x="25" y="160.5" style="font-weight: 600">PR #42</text>
+    <rect x="72" y="182" width="116" height="26" rx="8" fill="#e9e9e4"/>
     <text class="s" x="84" y="199">The review is in</text>
   </g>
 
@@ -65,131 +58,155 @@
   <text class="c" x="257" y="152" text-anchor="middle" style="font-size: 10.5px">reply</text>
   <path class="flow" d="M232 162H282" marker-end="url(#arrow)"/>
 
-  <!-- 2 A model writes its mainline -->
-  <circle cx="299" cy="28" r="9" fill="url(#tile)"/>
+  <!-- 2 A model writes its mainline: a title, two shared tags, milestones -->
+  <rect x="290" y="19" width="18" height="18" rx="3" fill="#0e728e"/>
   <text class="num" x="299" y="32" text-anchor="middle">2</text>
-  <text class="step" x="315" y="32.5">A model writes its mainline</text>
+  <text class="step" x="316" y="32.5">A model writes its mainline</text>
   <g transform="translate(290 46)">
-    <rect width="276" height="224" rx="18" fill="url(#tile)" filter="url(#lift)"/>
-    <text class="w" x="20" y="28" style="font-size: 10.5px; font-weight: 600; fill-opacity: 0.78; letter-spacing: 0.1em">MAINLINE</text>
-    <text class="w" x="256" y="28" text-anchor="end" style="font-size: 11.5px; font-weight: 600; fill-opacity: 0.85">◆ 2/4</text>
-    <text class="w" x="20" y="52" style="font-size: 14.5px; font-weight: 600">Fix the login page layout</text>
-    <text class="w" x="20" y="70" style="font-size: 14.5px; font-weight: 600">on narrow screens</text>
-    <rect x="20" y="82" width="66" height="21" rx="10.5" fill="#fff" fill-opacity="0.17"/>
-    <text class="w s" x="30" y="96.5">shop-web</text>
-    <rect x="92" y="82" width="74" height="21" rx="10.5" fill="#fff" fill-opacity="0.17"/>
-    <text class="w s" x="102" y="96.5">login-page</text>
-    <rect x="172" y="82" width="58" height="21" rx="10.5" fill="#fff" fill-opacity="0.17"/>
-    <text class="w s" x="182" y="96.5">PR #42</text>
-    <!-- the mainline: reached, current (amber), planned -->
-    <path d="M28 136V155M28 172V192" stroke="#fff" stroke-opacity="0.5" stroke-width="2" stroke-linecap="round"/>
-    <circle cx="28" cy="130" r="5.5" fill="#fff"/>
-    <text class="w" x="46" y="134.5" style="font-size: 12.5px">Open PR #42</text>
-    <text class="w" x="256" y="134.5" text-anchor="end" style="font-size: 11px; fill-opacity: 0.72">reached</text>
-    <circle cx="28" cy="164" r="8.5" fill="#FBBF24"/>
-    <text class="w" x="46" y="168.5" style="font-size: 12.5px; font-weight: 600">Address the review</text>
-    <text class="w" x="256" y="168.5" text-anchor="end" style="font-size: 11px; font-weight: 600; fill: #FBBF24">current</text>
-    <text class="w" x="46" y="186" style="font-size: 11px; fill-opacity: 0.8">▸ Doing: reply, update the screenshots</text>
-    <circle cx="28" cy="204" r="5.5" fill="none" stroke="#fff" stroke-width="2"/>
-    <text class="w" x="46" y="208.5" style="font-size: 12.5px; fill-opacity: 0.75">Merge and verify</text>
-    <text class="w" x="256" y="208.5" text-anchor="end" style="font-size: 11px; fill-opacity: 0.6">planned</text>
+    <rect width="276" height="224" rx="6" fill="#21252b" filter="url(#lift)"/>
+    <text class="mono dm" x="18" y="27" style="font-size: 10.5px; letter-spacing: 0.08em">MAINLINE</text>
+    <text class="mono d" x="258" y="27" text-anchor="end" style="font-size: 11.5px">2/4</text>
+    <text class="d" x="18" y="51" style="font-size: 14.5px; font-weight: 600">Fix the login page layout</text>
+    <text class="d" x="18" y="69" style="font-size: 14.5px; font-weight: 600">on narrow screens</text>
+    <text class="mono dm" x="18" y="89" style="font-size: 11px">#shop-web #bugfix</text>
+    <rect x="18" y="102" width="240" height="2" fill="#3a3f4b"/>
+    <rect x="18" y="102" width="120" height="2" fill="#3c9fb0"/>
+    <!-- the milestones: reached (✓), current (●, bold) with its task, planned (○) -->
+    <text class="mono" x="19" y="133" style="font-size: 12px; fill: #98c379">✓</text>
+    <text class="d" x="38" y="133" style="font-size: 12.5px">Open PR #42</text>
+    <text class="mono" x="258" y="133" text-anchor="end" style="font-size: 11px; fill: #98c379">reached</text>
+    <text class="mono" x="19" y="162" style="font-size: 12px; fill: #5cc8d6">●</text>
+    <text class="d" x="38" y="162" style="font-size: 12.5px; font-weight: 600">Address the review</text>
+    <text class="mono" x="258" y="162" text-anchor="end" style="font-size: 11px; fill: #5cc8d6">current</text>
+    <text class="dm" x="38" y="181" style="font-size: 11px">▸ Doing: reply, update the screenshots</text>
+    <text class="mono dm" x="19" y="207" style="font-size: 12px">○</text>
+    <text class="dm" x="38" y="207" style="font-size: 12.5px">Merge and verify</text>
+    <text class="mono dm" x="258" y="207" text-anchor="end" style="font-size: 11px">planned</text>
   </g>
 
   <path class="flow" d="M574 158C592 158 590 100 606 100" marker-end="url(#arrow)"/>
   <path class="flow" d="M574 158C592 158 590 216 606 216" marker-end="url(#arrow)"/>
 
-  <!-- 3 See it anywhere -->
-  <circle cx="621" cy="28" r="9" fill="url(#tile)"/>
+  <!-- 3 See it at a glance -->
+  <rect x="612" y="19" width="18" height="18" rx="3" fill="#0e728e"/>
   <text class="num" x="621" y="32" text-anchor="middle">3</text>
-  <text class="step" x="637" y="32.5">See it at a glance</text>
+  <text class="step" x="638" y="32.5">See it at a glance</text>
   <g transform="translate(614 46)">
-    <rect class="box" width="242" height="108" rx="14" filter="url(#card)"/>
+    <rect class="box" width="242" height="108" rx="6" filter="url(#float)"/>
     <text class="h" x="16" y="30">Hover card</text>
     <text class="c" x="16" y="53">Rest the pointer on</text>
-    <text class="c" x="16" y="70">a conversation to see</text>
-    <text class="c" x="16" y="87">its mainline</text>
-    <rect class="panel" x="144" y="18" width="44" height="72" rx="7"/>
-    <rect class="bar" x="150" y="27" width="30" height="6" rx="3"/>
-    <rect x="147" y="39" width="38" height="15" rx="4.5" fill="#dfe4ec"/>
-    <rect x="151" y="44" width="24" height="5" rx="2.5" fill="#9aa3b2"/>
-    <rect class="bar" x="150" y="62" width="28" height="6" rx="3"/>
-    <rect class="bar" x="150" y="75" width="22" height="6" rx="3"/>
-    <rect x="170" y="24" width="58" height="62" rx="8" fill="#fff" stroke="#0f172a" stroke-opacity="0.12" filter="url(#card)"/>
-    <rect x="177" y="32" width="40" height="5" rx="2.5" fill="#1f2328" fill-opacity="0.75"/>
-    <path d="M182 46V54M182 63V71" stroke="#cfd5de" stroke-width="1.4"/>
-    <circle cx="182" cy="44" r="2.8" fill="#15803d"/>
-    <rect x="189" y="42" width="30" height="4" rx="2" fill="#c4cad4"/>
-    <circle cx="182" cy="58" r="3.6" fill="#3B6EF6"/>
-    <rect x="189" y="56" width="27" height="4.5" rx="2.25" fill="#6d7686"/>
-    <circle cx="182" cy="75" r="2.8" fill="none" stroke="#9aa3b2" stroke-width="1.3"/>
-    <rect x="189" y="73" width="22" height="4" rx="2" fill="#d6dbe3"/>
+    <text class="c" x="16" y="70">a conversation: where</text>
+    <text class="c" x="16" y="87">it is, what comes next</text>
+    <!-- a sidebar with the hovered row, and the card beside it: title, state, rail, four rows -->
+    <rect class="panel" x="144" y="18" width="44" height="72" rx="4"/>
+    <rect class="bar" x="150" y="27" width="30" height="5" rx="1"/>
+    <rect x="147" y="39" width="38" height="14" rx="3" fill="#dad9d3"/>
+    <rect x="151" y="44" width="24" height="4" rx="1" fill="#97a0ab"/>
+    <rect class="bar" x="150" y="62" width="28" height="5" rx="1"/>
+    <rect class="bar" x="150" y="75" width="22" height="5" rx="1"/>
+    <rect x="164" y="24" width="64" height="64" rx="4" fill="#f4f4f1" stroke="#dad9d3" filter="url(#float)"/>
+    <rect x="171" y="31" width="42" height="4.5" rx="1" fill="#1f2328" fill-opacity="0.8"/>
+    <g fill="#0e728e">
+      <rect x="171" y="40" width="1.6" height="1.6"/><rect x="173.2" y="40" width="1.6" height="1.6" fill-opacity="0.35"/><rect x="175.4" y="40" width="1.6" height="1.6" fill-opacity="0.35"/>
+      <rect x="171" y="42.2" width="1.6" height="1.6" fill-opacity="0.35"/><rect x="173.2" y="42.2" width="1.6" height="1.6"/><rect x="175.4" y="42.2" width="1.6" height="1.6" fill-opacity="0.35"/>
+      <rect x="171" y="44.4" width="1.6" height="1.6" fill-opacity="0.35"/><rect x="173.2" y="44.4" width="1.6" height="1.6" fill-opacity="0.35"/><rect x="175.4" y="44.4" width="1.6" height="1.6"/>
+      <rect x="180" y="41.3" width="16" height="3.5" rx="1"/>
+    </g>
+    <rect x="171" y="49.5" width="50" height="1.2" fill="#dad9d3"/>
+    <rect x="171" y="49.5" width="25" height="1.2" fill="#0891b2"/>
+    <rect x="171" y="55" width="7" height="3.5" rx="1" fill="#97a0ab"/>
+    <rect x="181" y="55" width="36" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="171" y="63" width="7" height="3.5" rx="1" fill="#97a0ab"/>
+    <rect x="181" y="63" width="28" height="3.5" rx="1" fill="#5b6673" fill-opacity="0.55"/>
+    <rect x="171" y="71" width="7" height="3.5" rx="1" fill="#97a0ab"/>
+    <rect x="181" y="71" width="32" height="3.5" rx="1" fill="#5b6673" fill-opacity="0.55"/>
+    <rect x="171" y="79" width="7" height="3.5" rx="1" fill="#97a0ab"/>
+    <rect x="181" y="79" width="24" height="3.5" rx="1" fill="#5b6673" fill-opacity="0.55"/>
   </g>
   <g transform="translate(614 162)">
-    <rect class="box" width="242" height="108" rx="14" filter="url(#card)"/>
+    <rect class="box" width="242" height="108" rx="6" filter="url(#float)"/>
     <text class="h" x="16" y="30">The overview page</text>
-    <text class="c" x="16" y="53">Every conversation,</text>
-    <text class="c" x="16" y="70">grouped by time and</text>
-    <text class="c" x="16" y="87">editable in place</text>
-    <rect class="panel" x="160" y="18" width="68" height="72" rx="7"/>
-    <circle cx="169" cy="33" r="2.8" fill="#3B6EF6"/>
-    <rect x="176" y="30.5" width="30" height="5" rx="2.5" fill="#6d7686"/>
-    <rect x="211" y="31" width="10" height="4" rx="2" fill="#aab2bf"/>
-    <path d="M164 43H224" stroke="#0f172a" stroke-opacity="0.07"/>
-    <circle cx="169" cy="54" r="2.8" fill="#f59e0b"/>
-    <rect x="176" y="51.5" width="26" height="5" rx="2.5" fill="#6d7686"/>
-    <rect x="211" y="52" width="10" height="4" rx="2" fill="#aab2bf"/>
-    <path d="M164 64H224" stroke="#0f172a" stroke-opacity="0.07"/>
-    <circle cx="169" cy="75" r="2.8" fill="#9aa3b2"/>
-    <rect x="176" y="72.5" width="32" height="5" rx="2.5" fill="#6d7686"/>
-    <rect x="211" y="73" width="10" height="4" rx="2" fill="#aab2bf"/>
+    <text class="c" x="16" y="53">Needs you on top,</text>
+    <text class="c" x="16" y="70">then everything else;</text>
+    <text class="c" x="16" y="87">keys for all of it</text>
+    <!-- Needs you (✗ failed, ◐ waiting, ■ news), then the rows with their bars -->
+    <rect class="panel" x="150" y="18" width="78" height="72" rx="4"/>
+    <path d="M154.5 27.5L158.5 31.5M158.5 27.5L154.5 31.5" stroke="#b3403a" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="163" y="27.8" width="34" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="212" y="28" width="10" height="3" rx="1" fill="#97a0ab"/>
+    <circle cx="156.5" cy="39.5" r="2.3" fill="none" stroke="#8f5f00" stroke-width="1"/>
+    <path d="M156.5 37.2A2.3 2.3 0 0 1 156.5 41.8Z" fill="#8f5f00"/>
+    <rect x="163" y="37.8" width="28" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="212" y="38" width="10" height="3" rx="1" fill="#97a0ab"/>
+    <rect x="154.5" y="47.5" width="4" height="4" fill="#0e728e"/>
+    <rect x="163" y="47.8" width="31" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="212" y="48" width="10" height="3" rx="1" fill="#97a0ab"/>
+    <path d="M154 58.5H224" stroke="#dad9d3"/>
+    <circle cx="156.5" cy="67" r="1.2" fill="#5b6673"/>
+    <rect x="163" y="65.3" width="26" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="198" y="66.4" width="16" height="1.4" fill="#dad9d3"/>
+    <rect x="198" y="66.4" width="8" height="1.4" fill="#0891b2"/>
+    <circle cx="156.5" cy="78" r="1.2" fill="#5b6673"/>
+    <rect x="163" y="76.3" width="30" height="3.5" rx="1" fill="#1f2328" fill-opacity="0.75"/>
+    <rect x="198" y="77.4" width="16" height="1.4" fill="#dad9d3"/>
+    <rect x="198" y="77.4" width="5" height="1.4" fill="#0891b2"/>
   </g>
 
   <!-- It also keeps track of -->
   <text class="step" x="24" y="306">It also keeps track of</text>
-  <path d="M180 301.5H856" stroke="#1E41B0" stroke-opacity="0.15"/>
+  <path d="M180 301.5H856" stroke="#dad9d3"/>
 
   <g transform="translate(24 320)">
-    <rect class="box" width="264" height="172" rx="14" filter="url(#card)"/>
-    <rect class="panel" x="12" y="12" width="240" height="76" rx="10"/>
-    <circle cx="27" cy="31" r="3" fill="#3B6EF6"/>
+    <rect class="box" width="264" height="172" rx="6" filter="url(#float)"/>
+    <rect class="panel" x="12" y="12" width="240" height="76" rx="4"/>
+    <text class="mono a" x="22" y="35" style="font-size: 11px">●</text>
     <text class="s" x="37" y="35" style="font-weight: 600">Fix the login page layout</text>
-    <text class="s" x="37" y="56" style="fill: #5f6670">⑂ Sign-up page breaks too</text>
-    <rect x="181" y="43" width="66" height="19" rx="5" fill="#2563eb"/>
-    <text x="214" y="56.5" text-anchor="middle" style="font-size: 10.5px; font-weight: 500; fill: #fff">Open child</text>
-    <path d="M27 36V72H40" fill="none" stroke="#aab2bf" stroke-width="1.3" stroke-linecap="round"/>
-    <circle cx="47" cy="72" r="3" fill="#3B6EF6"/>
+    <path d="M25.5 40V72H38" fill="none" stroke="#97a0ab" stroke-width="1"/>
+    <text class="mono a" x="36" y="56" style="font-size: 11px">↳</text>
+    <text class="s m" x="50" y="56">Sign-up breaks too</text>
+    <rect x="178" y="43.5" width="66" height="18" rx="3" fill="#f4f4f1" stroke="#0e728e" stroke-opacity="0.45"/>
+    <text class="mono a" x="211" y="56" text-anchor="middle" style="font-size: 10.5px">Open child</text>
+    <text class="mono a" x="42" y="76" style="font-size: 11px">●</text>
     <text class="s" x="56" y="76">Check iPad landscape (child)</text>
-    <g transform="translate(16 104)" fill="none" stroke="#3B6EF6" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 2.5V13.5M3.5 9.5C3.5 6 11 7.5 11 3.5"/><circle cx="3.5" cy="2.5" r="1.1" fill="#3B6EF6"/><circle cx="11" cy="3.2" r="1.1" fill="#3B6EF6"/><circle cx="3.5" cy="13.5" r="1.1" fill="#3B6EF6"/></g>
+    <text class="mono a" x="16" y="117.5" style="font-size: 13.5px">↳</text>
     <text class="h" x="34" y="117">Child conversations</text>
     <text class="c" x="16" y="139">A new problem becomes a spin-off;</text>
     <text class="c" x="16" y="157">open it as a child from the card</text>
   </g>
 
   <g transform="translate(308 320)">
-    <rect class="box" width="264" height="172" rx="14" filter="url(#card)"/>
-    <rect class="panel" x="12" y="12" width="240" height="76" rx="10"/>
-    <rect x="104" y="18" width="58" height="23" rx="6.5" fill="#1f1f1f"/>
-    <text x="114" y="33.5" style="font-size: 11px; fill: #f5c518">★</text>
-    <text x="128" y="34" style="font-size: 11px; font-weight: 600; fill: #fff">Save</text>
-    <rect class="bar" x="26" y="52" width="210" height="7" rx="3.5"/>
-    <rect class="bar" x="26" y="68" width="170" height="7" rx="3.5"/>
-    <rect x="86" y="48" width="152" height="15" rx="2" fill="#4176e6" fill-opacity="0.24"/>
-    <rect x="24" y="64" width="120" height="15" rx="2" fill="#4176e6" fill-opacity="0.24"/>
-    <text class="h" x="16" y="117"><tspan style="fill: #f2b200">★</tspan> Replies worth keeping</text>
+    <rect class="box" width="264" height="172" rx="6" filter="url(#float)"/>
+    <rect class="panel" x="12" y="12" width="240" height="76" rx="4"/>
+    <rect class="bar" x="26" y="52" width="210" height="7" rx="1.5"/>
+    <rect class="bar" x="26" y="68" width="170" height="7" rx="1.5"/>
+    <rect x="86" y="48" width="152" height="15" rx="2" fill="#0e728e" fill-opacity="0.16"/>
+    <rect x="24" y="64" width="120" height="15" rx="2" fill="#0e728e" fill-opacity="0.16"/>
+    <!-- the ★ button over the selected passage -->
+    <rect x="102" y="18" width="60" height="23" rx="3" fill="#f4f4f1" stroke="#dad9d3" filter="url(#float)"/>
+    <text class="mono a" x="111" y="34" style="font-size: 12px">★</text>
+    <text class="mono" x="126" y="33.5" style="font-size: 11px">Save</text>
+    <text class="h" x="16" y="117"><tspan class="a">★</tspan> Replies worth keeping</text>
     <text class="c" x="16" y="139">Select a passage and click ★ Save;</text>
     <text class="c" x="16" y="157">find it in Favorites, jump back to it</text>
   </g>
 
   <g transform="translate(592 320)">
-    <rect class="box" width="264" height="172" rx="14" filter="url(#card)"/>
-    <rect class="panel" x="12" y="12" width="240" height="76" rx="10"/>
-    <text x="21" y="36" style="font-size: 12px">🔔</text>
-    <rect x="40" y="20" width="200" height="23" rx="6" fill="#fff" stroke="#0f172a" stroke-opacity="0.08"/>
-    <text class="s" x="52" y="35.5">Payment SDK upgrade</text>
-    <rect x="40" y="50" width="200" height="28" rx="7" fill="#FBBF24" fill-opacity="0.2"/>
-    <text class="s" x="50" y="68"><tspan style="font-weight: 600; fill: #2552d8">PR #45</tspan><tspan style="fill: #8a4b05"> Merged · 1 h ago</tspan></text>
-    <text class="h" x="16" y="117"><tspan style="font-size: 12.5px">🔔</tspan> PR and issue news</text>
-    <text class="c" x="16" y="139">A review, merge or comment on your</text>
-    <text class="c" x="16" y="157">PR puts a 🔔 on its conversation</text>
+    <rect class="box" width="264" height="172" rx="6" filter="url(#float)"/>
+    <rect class="panel" x="12" y="12" width="240" height="76" rx="4"/>
+    <!-- a sidebar row with the news square, and the news on its card -->
+    <rect x="22" y="28.5" width="6" height="6" fill="#0e728e"/>
+    <rect x="36" y="20" width="204" height="23" rx="4" fill="#f4f4f1" stroke="#dad9d3"/>
+    <text class="s" x="48" y="35.5">Payment SDK upgrade</text>
+    <rect x="36" y="50" width="204" height="28" rx="3" fill="#0e728e" fill-opacity="0.1"/>
+    <rect x="46" y="61" width="6" height="6" fill="#0e728e"/>
+    <text class="s mono" x="58" y="68" style="font-weight: 600">#45</text>
+    <text class="s" x="84" y="68">Merged</text>
+    <text class="s mono m" x="128" y="68">1h</text>
+    <rect x="182" y="55" width="52" height="18" rx="3" fill="#f4f4f1" stroke="#dad9d3"/>
+    <text class="s mono" x="208" y="67.5" text-anchor="middle">Got it</text>
+    <rect x="16" y="107.5" width="7" height="7" fill="#0e728e"/>
+    <text class="h" x="30" y="117">PR and issue news</text>
+    <text class="c" x="16" y="139">A review, comment, merge, close or</text>
+    <text class="c" x="16" y="157">reopening of your PR marks its row</text>
   </g>
 </svg>

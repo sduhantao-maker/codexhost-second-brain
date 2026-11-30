@@ -125,6 +125,60 @@ describe("refs model", () => {
     expect(newsAfter([{ kind: "comment", at: minute(8), bot: false }], 0, "me")).toEqual({ at: minute(8), reason: "comment" });
   });
 
+  it("counts closing and reopening as news whoever did it, like a merge, except the user himself", () => {
+    const minute = (n: number) => n * 60_000;
+    const closed = (at: number, login: string, bot = false): GitHubEvent => ({ kind: "closed", at, login, bot });
+    const reopened = (at: number, login: string, bot = false): GitHubEvent => ({ kind: "reopened", at, login, bot });
+    // Closed by someone else, by a bot (a stale bot), by the user, by someone GitHub no longer knows.
+    expect(newsAfter([closed(minute(1), "maintainer")], 0, "me")).toEqual({ at: minute(1), reason: "closed" });
+    expect(newsAfter([closed(minute(1), "stale[bot]", true)], 0, "me")).toEqual({ at: minute(1), reason: "closed" });
+    expect(newsAfter([closed(minute(1), "Me")], 0, "me")).toBeUndefined();
+    expect(newsAfter([{ kind: "closed", at: minute(1), bot: false }], 0, "me")).toEqual({ at: minute(1), reason: "closed" });
+    // Reopened, by someone else or by a bot; by the user, not news.
+    expect(newsAfter([closed(minute(1), "Me"), reopened(minute(2), "maintainer")], 0, "me")).toEqual({ at: minute(2), reason: "reopened" });
+    expect(newsAfter([closed(minute(1), "maintainer"), reopened(minute(2), "triage[bot]", true)], minute(1), "me")).toEqual({ at: minute(2), reason: "reopened" });
+    // Only what came after counts.
+    expect(newsAfter([closed(minute(1), "maintainer")], minute(1), "me")).toBeUndefined();
+  });
+
+  it("names only the change of state that holds, never the close a merge makes", () => {
+    const minute = (n: number) => n * 60_000;
+    const person = { login: "maintainer", bot: false };
+    // Closed and reopened again since the last look: the item is open, so the news is the reopening.
+    expect(newsAfter([{ kind: "closed", at: minute(1), ...person }, { kind: "reopened", at: minute(2), ...person }], 0, "me")).toEqual({ at: minute(2), reason: "reopened" });
+    // Someone closed it and the user reopened it himself: the item is open and he knows; no bell.
+    expect(newsAfter([{ kind: "closed", at: minute(1), ...person }, { kind: "reopened", at: minute(2), login: "me", bot: false }], 0, "me")).toBeUndefined();
+    // Of two changes at the same moment, the one GitHub lists last holds.
+    expect(newsAfter([{ kind: "reopened", at: minute(3), ...person }, { kind: "closed", at: minute(3), ...person }], 0, "me")?.reason).toBe("closed");
+    // A merge closes the PR too, dated with it or a moment later: that close is the merge, not a
+    // second piece of news, and it does not date the news either.
+    const merge: GitHubEvent = { kind: "merged", at: minute(5), ...person };
+    expect(newsAfter([merge, { kind: "closed", at: minute(5), ...person }], 0, "me")).toEqual({ at: minute(5), reason: "merged" });
+    expect(newsAfter([merge, { kind: "closed", at: minute(5) + 1000, ...person }], 0, "me")).toEqual({ at: minute(5), reason: "merged" });
+    // The user's own merge, with its close: nothing, whoever GitHub names as the closer.
+    expect(newsAfter([{ ...merge, login: "me" }, { kind: "closed", at: minute(5), login: "me", bot: false }], 0, "me")).toBeUndefined();
+    expect(newsAfter([{ ...merge, login: "me" }, { kind: "closed", at: minute(5), login: "github-merge-queue", bot: true }], 0, "me")).toBeUndefined();
+    // Closed and reopened before the merge: the merge holds, and it is the news.
+    expect(
+      newsAfter([{ kind: "closed", at: minute(1), ...person }, { kind: "reopened", at: minute(2), ...person }, merge, { kind: "closed", at: minute(5), ...person }], 0, "me"),
+    ).toEqual({ at: minute(5), reason: "merged" });
+  });
+
+  it("weighs a change of state over a review and a comment when they come together", () => {
+    const minute = (n: number) => n * 60_000;
+    const person = { login: "maintainer", bot: false };
+    // Closed with a comment saying why (the comment a second later): the close names it, the comment dates it.
+    expect(newsAfter([{ kind: "comment", at: minute(1) + 1000, ...person }, { kind: "closed", at: minute(1), ...person }], 0, "me")).toEqual({
+      at: minute(1) + 1000,
+      reason: "closed",
+    });
+    expect(newsAfter([{ kind: "review", at: minute(1), state: "CHANGES_REQUESTED", ...person }, { kind: "closed", at: minute(2), ...person }], 0, "me")?.reason).toBe("closed");
+    expect(newsAfter([{ kind: "review", at: minute(2), state: "APPROVED", ...person }, { kind: "reopened", at: minute(1), ...person }], 0, "me")?.reason).toBe("reopened");
+    expect(newsAfter([{ kind: "comment", at: minute(1), ...person }, { kind: "reopened", at: minute(1), ...person }], 0, "me")?.reason).toBe("reopened");
+    // A bot's comment with a person's close: the close, at its own time.
+    expect(newsAfter([{ kind: "closed", at: minute(1), ...person }, { kind: "comment", at: minute(2), login: "coderabbitai", bot: true }], 0, "me")).toEqual({ at: minute(1), reason: "closed" });
+  });
+
   it("knows how far notifications were looked into, in files written before too, and keeps a bell until it is seen", () => {
     const pr = (number: number, more: object) => ({ repo: "o/r", number, kind: "pr", url: `https://github.com/o/r/pull/${number}`, mentions: [], lastMentionAt: 1, ...more });
     const index = normalizeIndex({
@@ -316,6 +370,8 @@ describe("GitHub watcher", () => {
     comments?: [Who, string][];
     reviews?: [Who, string, string][];
     merged?: [Who, string];
+    /** Closes and reopenings, as the timeline lists them (oldest first). */
+    changes?: ["closed" | "reopened", Who, string][];
   }
   /** What GitHub's GraphQL answers about a PR, as the user "me". */
   const prNews = (pr: Pr) =>
@@ -330,6 +386,9 @@ describe("GitHub watcher", () => {
             mergedBy: pr.merged ? author(pr.merged[0]) : null,
             comments: { nodes: (pr.comments ?? []).map(([who, createdAt]) => ({ createdAt, author: author(who) })) },
             reviews: { nodes: (pr.reviews ?? []).map(([who, state, submittedAt]) => ({ submittedAt, state, author: author(who) })) },
+            timelineItems: {
+              nodes: (pr.changes ?? []).map(([kind, who, createdAt]) => ({ __typename: kind === "closed" ? "ClosedEvent" : "ReopenedEvent", createdAt, actor: author(who) })),
+            },
           },
         },
       },
@@ -438,6 +497,78 @@ describe("GitHub watcher", () => {
     expect(looked).toBe(8);
   });
 
+  it("rings when someone else closes or reopens a PR or issue, with its state written in the same step, in one request", async () => {
+    const paths = await seed();
+    let now = Date.parse("2026-11-30T09:00:00Z");
+    await updateIndex(paths, (index) => {
+      for (const key of ["o/r#1", "o/r#2"]) Object.assign(index.refs[key]!, { state: "open", title: "Fix one", checkedAt: now - 16 * 60_000 });
+      index.github.baselineAt = now - DAY;
+      index.github.lastPollAt = now - 3 * 60_000;
+    });
+    let notifications: unknown[] = [];
+    let answer: Pr = {};
+    const asked: string[][] = [];
+    const runGh: RunGh = async (args) => {
+      if (args[1] === "-X") return JSON.stringify(notifications);
+      asked.push(args);
+      if (args[1] === "graphql") return prNews(answer);
+      throw new Error(`unexpected gh ${args.join(" ")}`);
+    };
+    const watcher = new GitHubWatcher(paths, silent, runGh, () => now);
+    const issueNotice = (updatedAt: string) => ({ unread: true, reason: "author", updated_at: updatedAt, subject: { type: "Issue", title: "Fix one", url: "https://api.github.com/repos/o/r/issues/2" } });
+    const pollAt = async (time: string, notice: unknown, pr: Pr) => {
+      now = Date.parse(time);
+      notifications = [notice];
+      answer = pr;
+      return watcher.poll();
+    };
+    const at = (time: string) => Date.parse(time);
+
+    // The maintainer closes the issue and says why a second later: one bell, named by the close.
+    const rev = (await readIndex(paths)).rev;
+    const closedIssue: Pr = { state: "CLOSED", changes: [["closed", "person", "2026-11-30T09:01:00Z"]], comments: [["person", "2026-11-30T09:01:01Z"]] };
+    expect(await pollAt("2026-11-30T09:02:00Z", issueNotice("2026-11-30T09:01:02Z"), closedIssue)).toBe(1);
+    let index = await readIndex(paths);
+    expect(index.refs["o/r#2"]).toMatchObject({ state: "closed", checkedAt: now, activity: { at: at("2026-11-30T09:01:01Z"), reason: "closed", unseen: true } });
+    // The state came with the news, in the same write: no card shows "closed" on an item still open.
+    expect(index.rev).toBe(rev + 1);
+    // One request for the notified issue, the same one that reads comments, reviews and the merge.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toEqual(expect.arrayContaining(["api", "graphql", "number=2"]));
+    expect(asked[0]!.find((arg) => arg.startsWith("query="))).toMatch(/timelineItems\(last: 20, itemTypes: \[CLOSED_EVENT, REOPENED_EVENT\]\)/u);
+
+    // Someone else reopens it: the reopening is the news now, and the issue is open again.
+    const reopenedIssue: Pr = { state: "OPEN", changes: [...closedIssue.changes!, ["reopened", "person", "2026-11-30T09:10:00Z"]], comments: closedIssue.comments! };
+    expect(await pollAt("2026-11-30T09:11:00Z", issueNotice("2026-11-30T09:10:01Z"), reopenedIssue)).toBe(1);
+    index = await readIndex(paths);
+    expect(index.refs["o/r#2"]).toMatchObject({ state: "open", activity: { at: at("2026-11-30T09:10:00Z"), reason: "reopened", unseen: true } });
+
+    // The user closes it himself once he has seen the news: no bell, the state is current.
+    await updateIndex(paths, (draft) => void markSeenForThread(draft, "t"));
+    const closedByMe: Pr = { state: "CLOSED", changes: [...reopenedIssue.changes!, ["closed", "me", "2026-11-30T09:20:00Z"]], comments: closedIssue.comments! };
+    expect(await pollAt("2026-11-30T09:21:00Z", issueNotice("2026-11-30T09:20:01Z"), closedByMe)).toBe(0);
+    index = await readIndex(paths);
+    expect(index.refs["o/r#2"]).toMatchObject({ state: "closed", activity: { reason: "reopened", unseen: false } });
+
+    // A bot closes the PR (a stale bot): news, like a merge by a bot.
+    const staleClose: Pr = { state: "CLOSED", changes: [["closed", "bot", "2026-11-30T09:30:00Z"]], comments: [["bot", "2026-11-30T09:30:00Z"]] };
+    expect(await pollAt("2026-11-30T09:31:00Z", notice(1, "2026-11-30T09:30:01Z"), staleClose)).toBe(1);
+    index = await readIndex(paths);
+    expect(index.refs["o/r#1"]).toMatchObject({ state: "closed", activity: { at: at("2026-11-30T09:30:00Z"), reason: "closed", unseen: true } });
+
+    // Reopened and merged by the maintainer: the merge is the one piece of news, its own close none.
+    await updateIndex(paths, (draft) => void markSeenForThread(draft, "t"));
+    const merged: Pr = {
+      merged: ["person", "2026-11-30T09:40:00Z"],
+      changes: [...staleClose.changes!, ["reopened", "person", "2026-11-30T09:39:00Z"], ["closed", "person", "2026-11-30T09:40:00Z"]],
+    };
+    expect(await pollAt("2026-11-30T09:41:00Z", notice(1, "2026-11-30T09:40:02Z"), merged)).toBe(1);
+    index = await readIndex(paths);
+    expect(index.refs["o/r#1"]).toMatchObject({ state: "merged", activity: { at: at("2026-11-30T09:40:00Z"), reason: "merged", unseen: true } });
+    // Every notification was looked into with one request, and nothing else was asked.
+    expect(asked.map((args) => `${args[1]} ${args.at(-1)}`)).toEqual(["graphql number=2", "graphql number=2", "graphql number=2", "graphql number=1", "graphql number=1"]);
+  });
+
   it("rings as before when what happened cannot be looked up", async () => {
     const paths = await seed();
     const now = Date.parse("2026-11-23T14:00:00Z");
@@ -472,10 +603,10 @@ describe("GitHub watcher", () => {
     const runGh: RunGh = async (args) => {
       if (args[1] === "-X") return JSON.stringify([notice(1, "2026-11-23T13:59:42Z")]);
       lookups.push(`${args[1]} ${args.at(-1)}`);
-      return prNews({ state: "CLOSED", comments: [["bot", "2026-11-23T13:59:40Z"]] });
+      return prNews({ state: "CLOSED", comments: [["bot", "2026-11-23T13:59:40Z"]], changes: [["closed", "me", "2026-11-23T13:59:41Z"]] });
     };
     const watcher = new GitHubWatcher(paths, silent, runGh, () => now);
-    // Closed with only a bot's comment: no bell, but the state is current.
+    // Closed by the user himself, with only a bot's comment: no bell, but the state is current.
     expect(await watcher.poll()).toBe(0);
     const index = await readIndex(paths);
     expect(index.refs["o/r#1"]).toMatchObject({ state: "closed", title: "Fix one", checkedAt: now });

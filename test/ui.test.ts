@@ -342,7 +342,8 @@ describe("header band", () => {
     Object.defineProperty(pill, "offsetWidth", { configurable: true, get: () => (pill.style.maxWidth ? parseInt(pill.style.maxWidth, 10) : 600) });
     capsule.update(model(sampleView(T.main)));
     expect(pill.style.maxWidth).toBe("380px");
-    expect(capsule.host.style.top).toBe("9px");
+    // A 28 px pill, centered in the 48 px header.
+    expect(capsule.host.style.top).toBe("10px");
     band = { left: 500, right: 700, top: 0, height: 48 };
     capsule.reposition();
     expect(pill.style.maxWidth).toBe("");
@@ -353,32 +354,41 @@ describe("header band", () => {
 describe("capsule", () => {
   function setup(view: ConversationView | null = sampleView(T.main), extra: Partial<CapsuleModel> = {}) {
     const mutate = vi.fn<(params: MutateV2Params) => Promise<void>>(async () => undefined);
-    const spawn = vi.fn<(spinoffId: string) => Promise<void>>(async () => undefined);
-    const openThread = vi.fn<(threadId: string) => void>();
+    const openThread = vi.fn<(threadId: string, hostId?: string) => void>();
+    const refresh = vi.fn(async () => undefined);
     const calls: Array<[string, unknown]> = [];
     const capsule = makeCapsule({
       mutate,
-      spawn,
       openThread,
+      refresh,
       call: async (method, params) => {
         calls.push([method, params]);
-        return method === "search" ? sampleSearchResults() : [];
+        if (method === "spawn") return { childThreadId: "kid-1" };
+        return { ok: true };
       },
       storage: localStorage,
     });
     capsule.update(model(view, extra));
-    return { capsule, mutate, spawn, openThread, calls, root: shadowOf(capsule) };
+    return { capsule, mutate, openThread, refresh, calls, root: shadowOf(capsule) };
   }
 
-  it("names the conversation, its current milestone, the task in progress and the progress", () => {
-    const { root } = setup();
-    expect(text(root, ".capsule .goal")).toBe("修复结算页在窄屏下错位");
-    expect(text(root, ".capsule .milestone")).toBe("● 维护者审查");
-    expect(text(root, ".capsule .doing")).toBe("▸ 回复 review 意见");
-    expect(text(root, ".capsule .count")).toBe("◆ 2/4");
+  it("is one line: the state, the title, what it is doing now and the progress", () => {
+    const view = { ...sampleView(T.main), shownTags: ["shop-web", "bugfix"] };
+    const { root } = setup(view);
+    const pill = root.querySelector(".capsule")!;
+    expect(pill.querySelector(".cap-state")!.getAttribute("data-state")).toBe("running");
+    expect(pill.querySelectorAll(".cap-state .dots i")).toHaveLength(9);
+    expect(text(root, ".capsule .cap-title")).toBe("修复结算页在窄屏下错位");
+    expect(text(root, ".capsule .cap-now .cap-label")).toBe("现在");
+    expect(text(root, ".capsule .cap-now-text")).toBe("维护者审查");
+    expect(text(root, ".capsule .cap-count")).toBe("2/4");
     // An open spin-off waits for a decision.
-    expect(root.querySelector(".capsule")!.hasAttribute("data-drift")).toBe(true);
-    expect(root.querySelector(".capsule")!.getAttribute("title")).toContain("#shop-web #结算页 #bugfix #PR #42");
+    expect(pill.hasAttribute("data-drift")).toBe(true);
+    // The tooltip names the rest: the shown tags (two at most), the milestone, the task in progress.
+    const tooltip = pill.getAttribute("title")!;
+    expect(tooltip).toContain("#shop-web #bugfix");
+    expect(tooltip).toContain("正在做：回复 review 意见");
+    expect(pill.getAttribute("aria-label")).toContain("修复结算页在窄屏下错位");
   });
 
   it("stays hidden until the view arrives, and shows a draft as a draft", () => {
@@ -387,130 +397,109 @@ describe("capsule", () => {
     capsule.update(model(sampleView(T.old)));
     expect(root.querySelector(".root")!.hasAttribute("hidden")).toBe(false);
     expect(root.querySelector(".capsule")!.hasAttribute("data-empty")).toBe(true);
-    expect(text(root, ".capsule .label")).toBe("未凝练");
-    expect(text(root, ".capsule .goal")).toBe("登录页样式检查");
+    expect(text(root, ".capsule .cap-label")).toBe("未凝练");
+    expect(text(root, ".capsule .cap-title")).toBe("登录页样式检查");
   });
 
-  it("opens into the milestone timeline with the current stage's tasks", () => {
-    const { capsule, root, mutate, openThread } = setup();
+  it("opens into the hover card's content: the glance, and the milestones and children one click away", () => {
+    const { capsule, root, openThread } = setup();
     toggle(capsule);
     const card = root.querySelector(".card")!;
-    expect([...card.querySelectorAll(".chip")].map((chip) => chip.textContent)).toEqual(["#shop-web", "#结算页", "#bugfix", "#PR #42"]);
-    expect([...card.querySelectorAll(".milestone")].map((node) => node.getAttribute("data-state"))).toEqual(["done", "done", "current", "planned"]);
-    const current = card.querySelector('.milestone[data-state="current"]')!;
-    expect(current.querySelector(".row.task[data-doing]")?.textContent).toContain("回复 review 意见");
+    expect(text(card, ".head .title-text")).toBe("修复结算页在窄屏下错位");
+    expect([...card.querySelectorAll(".glance dd")].map((dd) => dd.getAttribute("data-role"))).toEqual(["now", "next", "last", "asked"]);
+    card.querySelector<HTMLButtonElement>('button[data-disclose="milestones"]')!.click();
+    expect([...root.querySelectorAll(".card .ms")].map((node) => node.getAttribute("data-state"))).toEqual(["done", "done", "current", "planned"]);
+    const current = root.querySelector('.card .ms[data-state="current"]')!;
+    expect(current.querySelector('.task[data-kind="now"]')?.textContent).toContain("回复 review 意见");
     expect(current.textContent).toContain("子对话「修复手机端菜单图标和标题重叠」");
-    current.querySelector<HTMLButtonElement>(".buttons .btn.primary")!.click();
-    expect(mutate).toHaveBeenCalledWith({ op: "milestoneReach", threadId: T.main, milestoneId: "m3" });
-    press(current.querySelector<HTMLInputElement>("input.add")!, "补一条回归测试");
-    expect(mutate).toHaveBeenCalledWith({ op: "taskAdd", threadId: T.main, text: "补一条回归测试", milestoneId: "m3" });
-    // Finished stages fold their tasks away until asked.
-    const first = card.querySelector('.milestone[data-state="done"]')!;
-    expect(first.querySelector(".row.task")).toBeNull();
-    first.querySelector<HTMLButtonElement>(".task-toggle")!.click();
-    expect(root.querySelector('.milestone[data-state="done"]')!.textContent).toContain("读 CheckoutForm 的样式断点");
-    const children = [...root.querySelectorAll<HTMLElement>(".card .section")].find((section) => section.querySelector(".section-title")?.textContent === "子对话")!;
-    children.querySelector<HTMLElement>(".row[data-clickable]")!.click();
+    // Editing the mainline is the overview's: the capsule's card has no editor (where the overview is, the README says).
+    expect(root.querySelector(".card input")).toBeNull();
+    expect(root.querySelector(".card .hint")).toBeNull();
+    root.querySelector<HTMLButtonElement>('.card button[data-disclose="children"]')!.click();
+    root.querySelector<HTMLButtonElement>('.card [data-section="children"] button.child')!.click();
     expect(openThread).toHaveBeenCalledWith(T.child);
-  });
-
-  it("folds a long run of reached milestones, keeping the last two in sight", () => {
-    const view = sampleView(T.main);
-    const reached = view.milestones[0]!;
-    view.milestones.unshift(...["需求", "设计", "原型", "评审"].map((title, i) => ({ ...reached, id: `e${i}`, title, tasks: [] })));
-    const { capsule, root } = setup(view);
-    toggle(capsule);
-    const titles = () => [...root.querySelectorAll(".card .milestone .milestone-title")].map((node) => node.textContent);
-    expect(titles()).toEqual(["定位原因：窄屏断点漏了结算页", "提交 PR #42", "维护者审查", "合并后验证"]);
-    const more = root.querySelector<HTMLButtonElement>(".card .section .task-toggle")!;
-    expect(more.textContent).toBe("还有 4 个更早的里程碑");
-    more.click();
-    expect(titles()).toHaveLength(8);
-  });
-
-  it("asks for a second click before opening a child conversation for a spin-off", () => {
-    const { capsule, root, spawn, mutate } = setup();
-    toggle(capsule);
-    const spinoff = root.querySelector(".spinoff")!;
-    expect(spinoff.textContent).toContain("商品页的视频点开没反应");
-    const [spawnButton, keep, dismiss] = [...spinoff.querySelectorAll<HTMLButtonElement>("button")];
-    spawnButton!.click();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(spawnButton!.textContent).toBe("再点一次确认");
-    spawnButton!.click();
-    expect(spawn).toHaveBeenCalledWith("s2");
-    keep!.click();
-    expect(mutate).toHaveBeenCalledWith({ op: "spinoffKeep", threadId: T.main, spinoffId: "s2" });
-    // Dismissing cannot be undone: the first click only arms the button.
-    dismiss!.click();
-    expect(mutate).not.toHaveBeenCalledWith({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" });
-    expect(dismiss!.textContent).toBe("再点一次确认");
-    dismiss!.click();
-    expect(mutate).toHaveBeenCalledWith({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" });
-    // The spin-off that already became a child conversation links to it.
-    expect(root.querySelector(".card")!.textContent).toContain("已开子对话：手机端菜单图标和标题重叠");
-  });
-
-  it("edits the title and the tags in place", () => {
-    const { capsule, root, mutate } = setup();
-    toggle(capsule);
-    root.querySelector<HTMLButtonElement>(".goal-line button")!.click();
-    const title = root.querySelector<HTMLInputElement>(".goal-line input")!;
-    press(title, "修复结算页只在窄屏下错位");
-    title.blur();
-    expect(mutate).toHaveBeenCalledWith({ op: "title", threadId: T.main, title: "修复结算页只在窄屏下错位" });
-    root.querySelector<HTMLButtonElement>(".tags button.link")!.click();
-    press(root.querySelector<HTMLInputElement>(".tags input")!, "shop-web， 结算页、, 断点");
-    expect(mutate).toHaveBeenCalledWith({ op: "tags", threadId: T.main, tags: ["shop-web", "结算页", "断点"] });
-  });
-
-  it("turns a draft into a mainline with its title, tags and planned milestones", () => {
-    const { capsule, root, mutate } = setup(sampleView(T.old));
-    toggle(capsule);
-    const [title, tags, plan] = [...root.querySelectorAll<HTMLInputElement>(".draft-form input")];
-    expect(title!.value).toBe("登录页样式检查");
-    expect(tags!.value).toBe("shop, widgets, Issue #3");
-    plan!.value = "列出错位的按钮 | 重排 | 定稿";
-    root.querySelector<HTMLButtonElement>(".draft-form .btn.primary")!.click();
-    expect(mutate).toHaveBeenCalledWith({
-      op: "create",
-      threadId: T.old,
-      title: "登录页样式检查",
-      tags: ["shop", "widgets", "Issue #3"],
-      milestones: ["列出错位的按钮", "重排", "定稿"],
-    });
-    expect(root.querySelector(".card")!.textContent).toContain("起因：把登录页的样式再检查一遍，错位的列出来");
-  });
-
-  it("shows GitHub news in any conversation and jumps to where the PR came from", () => {
-    const { capsule, root, calls, openThread } = setup(sampleView(T.old), { alerts: [ref42] });
-    expect(text(root, ".capsule .alert")).toBe("#42 有新动态");
-    toggle(capsule);
-    const news = root.querySelector(".row.news")!;
-    expect(news.textContent).toContain("当时的问题：手机上打开结算页，按钮压住了表单");
-    news.querySelector<HTMLButtonElement>("button.btn")!.click();
-    expect(openThread).toHaveBeenCalledWith(T.main);
-    expect(calls).toContainEqual(["refs.seen", { key: ref42.key }]);
     expect(capsule.isOpen).toBe(false);
   });
 
-  it("finds conversations by any clue from the card", async () => {
-    vi.useFakeTimers();
-    const { capsule, root, calls, openThread } = setup(sampleView(T.old));
+  it("folds the oldest reached milestones past eight, as the hover card does", () => {
+    const view = sampleView(T.main);
+    const reached = view.milestones[0]!;
+    view.milestones.unshift(...["需求", "设计", "原型", "评审", "排期", "联调"].map((title, i) => ({ ...reached, id: `e${i}`, title, tasks: [] })));
+    const { capsule, root } = setup(view);
     toggle(capsule);
-    root.querySelector<HTMLButtonElement>('.head button[aria-label="找对话"]')!.click();
-    const input = root.querySelector<HTMLInputElement>("input.search-input")!;
-    input.value = "1081";
-    input.dispatchEvent(new Event("input"));
-    await vi.advanceTimersByTimeAsync(300);
-    expect(calls).toContainEqual(["search", { query: "1081" }]);
-    const results = root.querySelector(".search .results")!;
-    expect(results.textContent).toContain("PR/Issue：PR #42");
-    // The draft found is the conversation already open, so it has no jump button.
-    const rows = [...results.querySelectorAll(".row")];
-    expect(rows[1]!.textContent).toContain("就在本对话");
-    rows[0]!.querySelector<HTMLButtonElement>("button.btn")!.click();
+    root.querySelector<HTMLButtonElement>('.card button[data-disclose="milestones"]')!.click();
+    const titles = () => [...root.querySelectorAll(".card .ms .ms-title")].map((node) => node.textContent);
+    expect(titles()).toEqual(["原型", "评审", "排期", "联调", "定位原因：窄屏断点漏了结算页", "提交 PR #42", "维护者审查", "合并后验证"]);
+    const more = root.querySelector<HTMLButtonElement>('.card button.more[data-expand="milestones"]')!;
+    expect(more.textContent).toBe("还有 2 个更早的里程碑");
+    more.click();
+    expect(titles()).toHaveLength(10);
+  });
+
+  it("asks for a second click before opening a child conversation for a spin-off; handles one here in one click", async () => {
+    const { capsule, root, calls, mutate } = setup();
+    toggle(capsule);
+    const spinoff = () => root.querySelector('.spinoff[data-spinoff="s2"]')!;
+    expect(spinoff().textContent).toContain("商品页的视频点开没反应");
+    const button = (name: string) => [...spinoff().querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === name)!;
+    button("开子对话").click();
+    expect(calls.filter(([method]) => method === "spawn")).toEqual([]);
+    expect(spinoff().querySelector("[data-spawn]")!.textContent).toBe("再点一次确认");
+    spinoff().querySelector<HTMLButtonElement>("[data-spawn]")!.click();
+    await vi.waitFor(() => expect(calls).toContainEqual(["spawn", { threadId: T.main, spinoffId: "s2" }]));
+    await vi.waitFor(() => expect(text(root, ".card .compose-result")).toContain("已开子对话「商品页的视频点开没反应」"));
+    button("本对话处理").click();
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalledWith({ op: "spinoffKeep", threadId: T.main, spinoffId: "s2" }));
+    // Dismissing cannot be undone: the first click only arms the button.
+    button("忽略").click();
+    expect(mutate).not.toHaveBeenCalledWith({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" });
+    expect(spinoff().querySelector("[data-dismiss]")!.textContent).toBe("再点一次确认");
+    spinoff().querySelector<HTMLButtonElement>("[data-dismiss]")!.click();
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalledWith({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" }));
+    // The spin-off that already became a child conversation is among its children.
+    root.querySelector<HTMLButtonElement>('.card button[data-disclose="children"]')!.click();
+    expect(root.querySelector(`.card [data-section="children"] button.child[data-thread="${T.child}"]`)).not.toBeNull();
+  });
+
+  it("opens a child conversation for a new problem and asks for a summary, as the hover card does", async () => {
+    const { capsule, root, calls, refresh } = setup();
+    toggle(capsule);
+    root.querySelector<HTMLButtonElement>(".card .compose-open")!.click();
+    const field = root.querySelector<HTMLInputElement>(".card input.compose-input")!;
+    expect(root.activeElement).toBe(field);
+    field.value = "视频点不开";
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    // The popover stays while the user is in the middle of it.
+    pointer(document.body, "pointerdown");
+    expect(capsule.isOpen).toBe(true);
+    root.querySelector<HTMLButtonElement>('.card [data-spawn="new"]')!.click();
+    await vi.waitFor(() => expect(calls).toContainEqual(["spawn", { threadId: T.main, text: "视频点不开" }]));
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+    root.querySelector<HTMLButtonElement>(".card .resummarize")!.click();
+    await vi.waitFor(() => expect(calls).toContainEqual(["summarize", { threadId: T.main }]));
+  });
+
+  it("shows a draft as the hover card does: what started it, and a way to summarize it now", async () => {
+    const { capsule, root, calls } = setup(sampleView(T.old));
+    toggle(capsule);
+    expect(text(root, '.card dd[data-role="origin"]')).toBe("把登录页的样式再检查一遍，错位的列出来");
+    expect(text(root, ".card .meta .draft")).toBe("未凝练");
+    root.querySelector<HTMLButtonElement>(".card .resummarize")!.click();
+    await vi.waitFor(() => expect(calls).toContainEqual(["summarize", { threadId: T.old }]));
+  });
+
+  it("shows GitHub news in any conversation and opens the one it came from, marking it seen", async () => {
+    const { capsule, root, calls, openThread } = setup(sampleView(T.old), { alerts: [ref42] });
+    expect(text(root, ".capsule .cap-news")).toBe("1");
+    expect(root.querySelector(".capsule")!.getAttribute("title")).toContain("#42 有新动态");
+    toggle(capsule);
+    const news = root.querySelector('.card .news-row[data-ref="acme/widgets#42"]')!;
+    expect(news.getAttribute("title")).toContain("来自对话「结算页在手机上还是有问题…」第 3 轮");
+    news.querySelector<HTMLButtonElement>(`button[data-open-from="${T.main}"]`)!.click();
     expect(openThread).toHaveBeenCalledWith(T.main);
+    await vi.waitFor(() => expect(calls).toContainEqual(["refs.seen", { key: ref42.key }]));
+    expect(capsule.isOpen).toBe(false);
   });
 
   it("flashes open, closes by itself, and remembers where it was dragged", () => {
@@ -563,8 +552,9 @@ describe("controller", () => {
     const versions: string[] = [];
     controller.subscribe((version) => versions.push(version));
     await vi.advanceTimersByTimeAsync(10);
-    expect(text(shadow(), ".capsule .goal")).toBe("修复结算页在窄屏下错位");
-    expect(text(shadow(), ".capsule .alert")).toBe("#42 有新动态");
+    expect(text(shadow(), ".capsule .cap-title")).toBe("修复结算页在窄屏下错位");
+    expect(text(shadow(), ".capsule .cap-news")).toBe("1");
+    expect(shadow().querySelector(".capsule")!.getAttribute("aria-label")).toContain("#42 有新动态");
     expect(versions).toEqual(["v2-sample"]);
     expect(calls.filter(([method]) => method === "conversation")).toEqual([["conversation", { threadId: T.main }]]);
     // The first poll says which conversation is open in this window, which it names by an id of its own.
@@ -572,7 +562,7 @@ describe("controller", () => {
     const client = (calls[0]![1] as { client: string }).client;
     switchTo(T.child);
     await vi.advanceTimersByTimeAsync(10);
-    expect(text(shadow(), ".capsule .goal")).toBe("修复手机端菜单图标和标题重叠");
+    expect(text(shadow(), ".capsule .cap-title")).toBe("修复手机端菜单图标和标题重叠");
     expect(shadow().querySelector(".root")!.hasAttribute("data-open")).toBe(true);
     // The same id in every poll of this window, a different one in another window.
     const snapshots = calls.filter(([method]) => method === "snapshot").map(([, params]) => (params as { client?: string }).client);
@@ -617,7 +607,7 @@ describe("controller", () => {
     showCapsule = true;
     version = 2;
     await vi.advanceTimersByTimeAsync(2100);
-    expect(text(shadow(), ".capsule .goal")).toBe("修复结算页在窄屏下错位");
+    expect(text(shadow(), ".capsule .cap-title")).toBe("修复结算页在窄屏下错位");
     showCapsule = false;
     version = 3;
     await vi.advanceTimersByTimeAsync(2100);
@@ -636,10 +626,10 @@ describe("controller", () => {
     });
     const controller = startController(adapter);
     await vi.advanceTimersByTimeAsync(10);
-    expect(shadow().querySelector(".dot")!.getAttribute("data-tone")).toBe("drift");
+    expect(shadow().querySelector(".cap-state")!.getAttribute("data-tone")).toBe("drift");
     fail = true;
     await vi.advanceTimersByTimeAsync(2100);
-    expect(shadow().querySelector(".dot")!.getAttribute("data-tone")).toBe("muted");
+    expect(shadow().querySelector(".cap-state")!.getAttribute("data-tone")).toBe("muted");
     controller.dispose();
   });
 });

@@ -2,6 +2,7 @@
  * The mainline data model, shared by the command line, the backend and the browser entries.
  * Everything here is plain data and pure functions so each side can run it.
  */
+import { withoutChildWrapper } from "./child-wrapper.js";
 import { maskSecrets } from "./redact.js";
 
 export const STATE_VERSION = 1;
@@ -24,7 +25,12 @@ export type Locale = "zh-CN" | "en";
 export type DriftPolicy = "ask" | "note" | "off";
 export type MainlineStatus = "active" | "finished";
 export type JoinVia = "agent" | "user" | "delegation";
-export type ThreadStatus = "running" | "waiting" | "idle" | "unknown";
+/**
+ * A Thread's run state as codexhost tells it: a turn under way, a question waiting for the user's
+ * answer, at rest, or at rest after a last turn that failed (`failed`). A turn the user interrupted
+ * is no failure: that Thread is idle. `unknown` when nothing has said yet.
+ */
+export type ThreadStatus = "running" | "waiting" | "idle" | "failed" | "unknown";
 
 export interface Stamp {
   text: string;
@@ -80,8 +86,14 @@ export interface Settings {
   summarizeModel: SummarizeModel;
   /** Which model summarizes conversations of any other agent (pi, DeepSeek, …), if any: their text goes to that provider. */
   summarizeOthers: SummarizeOthers;
+  /** The one highlight color of every surface (labels, links, what is live or new); missing reads as cyan. */
+  accent?: Accent;
+  /** Frosted floating layers and an overview that takes the host's background; off: solid colors. Missing reads as on. */
+  glass?: boolean;
 }
 
+export type Accent = "cyan" | "blue" | "ink" | "amber";
+export const ACCENTS: readonly Accent[] = ["cyan", "blue", "ink", "amber"];
 export type SummarizeModel = "follow" | "claude" | "codex";
 export type SummarizeOthers = "none" | "claude" | "codex";
 /** The models that write summaries: Claude Haiku through Claude Code, or Codex. */
@@ -94,6 +106,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none",
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
 };
 
 /** codexhost's names of the agents whose own kind of model writes summaries. */
@@ -336,6 +349,9 @@ export function readSettingsValues(values: unknown): Settings {
     autoSummarize: typeof record.autoSummarize === "boolean" ? record.autoSummarize : true,
     summarizeModel: record.summarizeModel === "claude" || record.summarizeModel === "codex" ? record.summarizeModel : "follow",
     summarizeOthers: record.summarizeOthers === "claude" || record.summarizeOthers === "codex" ? record.summarizeOthers : "none",
+    // The look only when the user chose it; missing (or an accent this version does not know) reads as cyan and glass.
+    ...(ACCENTS.includes(record.accent as Accent) ? { accent: record.accent as Accent } : {}),
+    ...(typeof record.glass === "boolean" ? { glass: record.glass } : {}),
   };
 }
 
@@ -352,11 +368,13 @@ const REQUEST_SCAN_SLACK = 1_000;
 /**
  * What the user actually asked, as the extension keeps it and sends it to a summarizing model.
  * Codex and codexhost put attached files before the request ("# Files mentioned by the user:" …
- * "## My request:"); only the request says what the work was for. Secrets in it are masked, in
- * the first `REQUEST_SCAN` characters: what comes after is never kept.
+ * "## My request:"), and a child conversation's first message has the extension's own lines around
+ * the problem (`withoutChildWrapper`); only the request says what the work was for. Secrets in it
+ * are masked, in the first `REQUEST_SCAN` characters: what comes after is never kept.
  */
 export function requestOf(text: string): string {
-  return maskSecrets(cutAtSpace(withoutAttachments(text), REQUEST_SCAN));
+  // Just read, so never cut short: only the lines exactly as they were written go.
+  return maskSecrets(cutAtSpace(withoutChildWrapper(withoutAttachments(text), false), REQUEST_SCAN));
 }
 
 /** The first `max` code units of a text, on to the next whitespace (within the slack) and never inside a character. */

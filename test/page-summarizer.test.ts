@@ -128,8 +128,9 @@ describe("overview page: model summaries", () => {
     expect(select.value).toBe("none");
     expect([...select.options].map((option) => option.textContent)).toEqual([
       "不凝练，不发给任何模型",
-      "用 Claude Haiku 凝练：对话内容发给你的 Claude Code 所用的服务商",
-      "用 Codex 凝练：对话内容发给你的 Codex 所用的服务商",
+      // Where the text goes is said at the point of choosing, in a few words.
+      "Claude Haiku（发给你的 Claude Code 所用的服务商）",
+      "Codex（发给你的 Codex 所用的服务商）",
     ]);
     expect(root.querySelector(".mlp-settings")!.textContent).toContain("其他 Agent（如 pi、DeepSeek、Grok）的对话");
     select.value = "codex";
@@ -147,7 +148,7 @@ describe("overview page: model summaries", () => {
     root.querySelector<HTMLElement>(`.mlp-node[data-thread-id="${T.main}"] > .mlp-row`)!.click();
     await flush();
     button(root, "重新凝练")!.click();
-    await vi.waitFor(() => expect(root.querySelector(".mlp-error")?.textContent).toContain("「其他 Agent（如 pi、DeepSeek、Grok）的对话」选的是「不凝练，不发给任何模型」"));
+    await vi.waitFor(() => expect(root.querySelector(".mlp-error")?.textContent).toContain("没有凝练：这个 Agent 的对话按设置不发给模型；要凝练，先在「设置」里为其他 Agent 选一个模型。"));
   });
 
   it("speaks English when the page does", async () => {

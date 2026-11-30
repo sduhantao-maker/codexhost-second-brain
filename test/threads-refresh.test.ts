@@ -9,7 +9,7 @@ import { LIST_EVERY_MS, READS_AT_ONCE, ThreadInfoService } from "../src/backend/
 
 /** A stand-in for codexhost's local API that counts what it is asked. */
 interface Host {
-  /** Listed among the recently updated, most recent first: id, state ("running" or "completed"). */
+  /** Listed among the recently updated, most recent first: id, state ("running", "completed", "failed" or "interrupted"). */
   listed: Array<{ threadId: string; status: string }>;
   /** What a read says beyond the list: these wait for the user's answer. */
   waiting: Set<string>;
@@ -70,13 +70,13 @@ beforeEach(async () => {
             response.statusCode = failure;
             return response.end("{}");
           }
-          const running = host.listed.find((thread) => thread.threadId === threadId)?.status === "running";
+          const listed = host.listed.find((thread) => thread.threadId === threadId)?.status;
           response.end(
             JSON.stringify({
               threadId,
               harnessId: "claude-code",
               title: `Title ${threadId}`,
-              status: running ? "running" : "completed",
+              status: listed === "running" || listed === "failed" || listed === "interrupted" ? listed : "completed",
               pendingQuestions: host.waiting.has(threadId) ? [{ interactionId: "q" }] : [],
             }),
           );
@@ -195,7 +195,7 @@ describe("thread facts from one shared list", () => {
     expect(threads.get("bad")?.status).toBe("idle");
   });
 
-  it("takes Desktop's tree while it is fresh: no list and no reads", async () => {
+  it("takes Desktop's tree while it is fresh: no reads, and the shared list leaves its facts alone", async () => {
     host.listed = [
       { threadId: "a", status: "running" },
       { threadId: "c", status: "completed" },
@@ -203,7 +203,9 @@ describe("thread facts from one shared list", () => {
     const threads = service();
     threads.reportTree({ nodes: { a: { status: "waiting", title: "A" }, b: { status: "idle" } }, parents: {} });
     await threads.refresh(["a", "b"], ["a"]);
-    expect(host.asked).toEqual({ list: 0, children: 0, reads: [] });
+    // The list is asked even so (at most every LIST_EVERY_MS): only it tells a failed last turn,
+    // which the tree calls idle. It changes nothing the tree says here.
+    expect(host.asked).toEqual({ list: 1, children: 0, reads: [] });
     expect(threads.get("a")).toEqual({ status: "waiting", title: "A" });
     // A conversation the tree does not have still gets the list, which leaves Desktop's facts alone.
     await threads.refresh(["a", "c"]);
@@ -216,6 +218,73 @@ describe("thread facts from one shared list", () => {
     expect(host.asked.list).toBe(2);
     expect(host.asked.reads).toEqual(["a"]);
     expect(threads.get("a")?.status).toBe("running");
+  });
+});
+
+describe("a failed last turn", () => {
+  it("is told by the list and by a read; a turn the user interrupted is no failure", async () => {
+    host.listed = [
+      { threadId: "f", status: "failed" },
+      { threadId: "i", status: "interrupted" },
+      { threadId: "c", status: "completed" },
+    ];
+    const threads = service();
+    await threads.refresh(["f", "i", "c"]);
+    expect([threads.get("f")?.status, threads.get("i")?.status, threads.get("c")?.status]).toEqual(["failed", "idle", "idle"]);
+    // Not live: nothing more to read about it while the list answers for it.
+    expect(host.asked.reads).toEqual([]);
+    expect(await api.readThread("f")).toMatchObject({ status: "failed" });
+    expect(await api.readThread("i")).toMatchObject({ status: "idle" });
+    // The next turn runs, then completes: the failure is over.
+    host.listed[0]!.status = "running";
+    now += LIST_EVERY_MS + 1;
+    await threads.refresh(["f"]);
+    expect(threads.get("f")?.status).toBe("running");
+    host.listed[0]!.status = "completed";
+    now += LIST_EVERY_MS + 1;
+    await threads.refresh(["f"]);
+    expect(threads.get("f")?.status).toBe("idle");
+  });
+
+  it("counts while Desktop's tree is fresh, which calls it idle; it stays until the thread runs again", async () => {
+    host.listed = [{ threadId: "a", status: "failed" }];
+    const threads = service();
+    threads.reportTree({ nodes: { a: { status: "idle", title: "A" } }, parents: {} });
+    await threads.refresh(["a"], ["a"]);
+    expect(host.asked.list).toBe(1);
+    expect(threads.get("a")).toMatchObject({ status: "failed" });
+    // The tree says idle again (it cannot tell): the failure stays; no reads meanwhile.
+    threads.reportTree({ nodes: { a: { status: "idle", title: "A" } }, parents: {} });
+    expect(threads.get("a")?.status).toBe("failed");
+    // The user sends the next turn: the tree sees it run, and a list from before it changes nothing.
+    threads.reportTree({ nodes: { a: { status: "running", title: "A" } }, parents: {} });
+    expect(threads.get("a")?.status).toBe("running");
+    now += LIST_EVERY_MS + 1;
+    // Desktop tells its tree again now and then (its heartbeat), so it stays fresh.
+    threads.reportTree({ nodes: { a: { status: "running", title: "A" } }, parents: {} });
+    await threads.refresh(["a"], ["a"]);
+    expect(threads.get("a")?.status).toBe("running");
+    // It completes: idle, and the list agrees.
+    host.listed[0]!.status = "completed";
+    now += LIST_EVERY_MS + 1;
+    threads.reportTree({ nodes: { a: { status: "idle", title: "A" } }, parents: {} });
+    await threads.refresh(["a"], ["a"]);
+    expect(threads.get("a")?.status).toBe("idle");
+    expect(host.asked.reads).toEqual([]);
+  });
+
+  it("ends when the list says so, even while the tree still calls it idle", async () => {
+    host.listed = [{ threadId: "a", status: "failed" }];
+    const threads = service();
+    threads.reportTree({ nodes: { a: { status: "idle" } }, parents: {} });
+    await threads.refresh(["a"]);
+    threads.reportTree({ nodes: { a: { status: "idle" } }, parents: {} });
+    expect(threads.get("a")?.status).toBe("failed");
+    // A next turn too quick for the tree to see it run: the list has it completed.
+    host.listed[0]!.status = "completed";
+    now += LIST_EVERY_MS + 1;
+    await threads.refresh(["a"]);
+    expect(threads.get("a")?.status).toBe("idle");
   });
 });
 

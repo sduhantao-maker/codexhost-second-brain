@@ -188,7 +188,11 @@ describe("overview page: conversation tree", () => {
     const { root } = harness;
     expect(root.querySelector("h1")?.textContent).toBe("第二大脑");
     expect(calls(harness, "snapshot")[0]).toEqual({ locale: "zh-CN", localeSource: "page" });
-    await vi.waitFor(() => expect([...root.querySelectorAll(".mlp-tab")].map((tab) => tab.textContent)).toEqual(["对话 2", "收藏 0", "PR 与 Issue 2", "设置"]));
+    // The PR tab's count takes the news square while any of them has news not seen yet; screen readers hear it.
+    await vi.waitFor(() => expect([...root.querySelectorAll(".mlp-tab")].map((tab) => tab.textContent)).toEqual(["对话 2", "收藏 0", "PR 与 Issue 2，有新动态", "设置"]));
+    const refsTab = root.querySelector<HTMLElement>('.mlp-tab[data-tab="refs"]')!;
+    expect(refsTab.hasAttribute("data-news")).toBe(true);
+    expect(refsTab.querySelector(".mlp-pix + .mlp-tab-count")?.textContent).toBe("2");
     expect([...root.querySelectorAll("[data-status-tab]")].map((button) => button.textContent)).toEqual(["进行中2", "暂停0", "已完成0", "没有主线1"]);
     expect(root.querySelector('[data-status-tab="active"]')?.getAttribute("aria-pressed")).toBe("true");
     // Grouped by when the work last moved.
@@ -197,7 +201,7 @@ describe("overview page: conversation tree", () => {
     const line = lineOf(root, T.main);
     expect(line.querySelector(".mlp-row-title")?.textContent).toBe("修复结算页在窄屏下错位");
     expect(line.querySelector(".mlp-row-current")?.textContent).toBe("维护者审查");
-    expect(line.querySelector(".mlp-row-progress")?.textContent).toBe("◆ 2/4");
+    expect(line.querySelector(".mlp-row-progress")?.textContent).toBe("2/4");
     expect(line.querySelector(".mlp-status")?.getAttribute("data-status")).toBe("running");
     // One line only: tags and the last request wait in the details.
     expect(line.querySelector(".mlp-tag")).toBeNull();
@@ -215,12 +219,12 @@ describe("overview page: conversation tree", () => {
     expect(child.parentElement?.closest(".mlp-node")).toBe(main);
     const childLine = lineOf(root, T.child);
     expect(childLine.querySelector(".mlp-row-title")?.textContent).toBe("修复手机端菜单图标和标题重叠");
-    expect(childLine.querySelector(".mlp-row-progress")?.textContent).toBe("◆ 0/1");
+    expect(childLine.querySelector(".mlp-row-progress")?.textContent).toBe("0/1");
     expect(childLine.querySelector(".mlp-status")?.getAttribute("data-status")).toBe("waiting");
 
     // The open button jumps there; it does not unfold the details.
     const open = listenForOpen();
-    labelled(childLine, "跳转").click();
+    buttonIn(childLine, "跳转").click();
     expect(openedThread(open)).toBe(T.child);
     expect(detailOf(root, T.child)).toBeNull();
   });
@@ -232,9 +236,9 @@ describe("overview page: conversation tree", () => {
     await flush();
     await openChildren(harness, T.main);
     const open = listenForOpen();
-    labelled(lineOf(root, T.child), "跳转").click();
+    buttonIn(lineOf(root, T.child), "跳转").click();
     expect([openedThread(open), openedHost(open)]).toEqual([T.child, HOST]);
-    labelled(lineOf(root, T.main), "跳转").click();
+    buttonIn(lineOf(root, T.main), "跳转").click();
     expect([openedThread(open), openedHost(open)]).toEqual([T.main, undefined]);
     await expand(harness, T.child);
     expect(calls(harness, "conversation")).toContainEqual({ threadId: T.child, hostId: HOST });
@@ -253,7 +257,10 @@ describe("overview page: conversation tree", () => {
   });
 
   it("lists conversations without a mainline under their own tab, as drafts", async () => {
-    const harness = await setup();
+    // The backend's view of the draft says which of its tags are worth showing.
+    const harness = await setup({
+      respond: (method, params) => (method === "conversation" && (params as { threadId: string }).threadId === T.old ? { ...sampleView(T.old), shownTags: ["shop", "widgets"] } : undefined),
+    });
     const { root } = harness;
     expect(() => nodeOf(root, T.old)).toThrow();
     await showStatus(harness, "others");
@@ -264,9 +271,11 @@ describe("overview page: conversation tree", () => {
     // Expanding asks the backend for the draft, then a mainline can be made from it.
     const detail = await expand(harness, T.old);
     expect(calls(harness, "conversation")).toContainEqual({ threadId: T.old });
-    await vi.waitFor(() => expect(detailOf(root, T.old)?.textContent).toContain("起因：把登录页的样式再检查一遍，错位的列出来"));
-    expect(detailOf(root, T.old)?.textContent).toContain("最近请求：把登录页的样式再检查一遍");
-    expect([...detailOf(root, T.old)!.querySelectorAll(".mlp-tag")].map((tag) => tag.textContent)).toEqual(["shop", "widgets", "Issue #3"]);
+    // Labelled fields: the label set apart from its text (mono, in the highlight).
+    const fields = () => [...detailOf(root, T.old)!.querySelectorAll(".mlp-field-row")].map((row) => [row.querySelector(".mlp-field-label")?.textContent, row.querySelector(".mlp-field-text")?.textContent]);
+    await vi.waitFor(() => expect(fields()).toContainEqual(["起因", "把登录页的样式再检查一遍，错位的列出来"]));
+    expect(fields()).toContainEqual(["最近请求", "把登录页的样式再检查一遍"]);
+    expect([...detailOf(root, T.old)!.querySelectorAll(".mlp-tag")].map((tag) => tag.textContent)).toEqual(["#shop", "#widgets"]);
     expect(detail).toBeTruthy();
     buttonIn(detailOf(root, T.old)!, "建立主线").click();
     await flush();
@@ -329,7 +338,7 @@ describe("overview page: editing", () => {
     buttonIn(milestoneOf(detail(), "m4"), "设为当前").click();
     await expectMutation(harness, { op: "milestoneFocus", threadId: T.main, milestoneId: "m4" });
 
-    labelled(milestoneOf(detail(), "m4"), "重命名").click();
+    buttonIn(milestoneOf(detail(), "m4"), "重命名").click();
     await flush();
     let editor = milestoneOf(detail(), "m4").querySelector<HTMLInputElement>(".mlp-editor")!;
     expect(editor.value).toBe("合并后验证");
@@ -371,11 +380,11 @@ describe("overview page: editing", () => {
     press(addMilestone, "Enter");
     await expectMutation(harness, { op: "milestoneAdd", threadId: T.main, title: "发布新版本" });
 
-    labelled(taskOf(detail(), "t4"), "完成").click();
+    buttonIn(taskOf(detail(), "t4"), "完成").click();
     await expectMutation(harness, { op: "taskDone", threadId: T.main, taskId: "t4" });
     // Done tasks cannot be done again, only removed.
-    expect(() => labelled(taskOf(detail(), "t3"), "完成")).toThrow();
-    labelled(taskOf(detail(), "t3"), "删除").click();
+    expect(() => buttonIn(taskOf(detail(), "t3"), "完成")).toThrow();
+    buttonIn(taskOf(detail(), "t3"), "删除").click();
     await flush();
     expect(calls(harness, "mutate")).not.toContainEqual({ op: "taskRemove", threadId: T.main, taskId: "t3" });
     buttonIn(taskOf(detail(), "t3"), "再点一次确认").click();
@@ -461,7 +470,7 @@ describe("overview page: editing", () => {
     await vi.waitFor(() => expect(root.querySelector(".mlp-error")?.textContent).toContain("主线数据正在写入，请稍后再试"));
     await flush();
     expect(field(milestoneOf(root, "m3"), "添加支线任务…").value).toBe("补一张截图");
-    labelled(root.querySelector(".mlp-error")!, "关闭").click();
+    buttonIn(root.querySelector(".mlp-error")!, "关闭").click();
     expect(root.querySelector(".mlp-error")).toBeNull();
   });
 });
@@ -515,7 +524,7 @@ describe("overview page: a child conversation codexhost has not answered for", (
     const spawnButton = () => spinoffOf(detailOf(root, T.main)!, "s2").querySelector<HTMLButtonElement>("[data-confirm-key]")!;
     spawnButton().click();
     spawnButton().click();
-    await vi.waitFor(() => expect(root.querySelector(".mlp-notice")?.textContent).toContain("codexhost 没有及时答复，子对话可能还在打开：开好后会出现在本对话下方，先不要再点"));
+    await vi.waitFor(() => expect(root.querySelector(".mlp-notice")?.textContent).toContain("codexhost 还没答复，子对话可能还在打开，先不要再点"));
     expect(root.querySelector('.mlp-notice[role="status"]')).not.toBeNull();
     expect(root.querySelector(".mlp-error")).toBeNull();
   });
@@ -537,8 +546,9 @@ describe("overview page: global search", () => {
     const [first, second] = hits as [HTMLElement, HTMLElement];
     expect(first.querySelector(".mlp-hit-title")?.textContent).toBe("修复结算页在窄屏下错位");
     expect(first.querySelector("[data-conv-status]")?.textContent).toBe("进行中");
-    expect([...first.querySelectorAll(".mlp-tag")].map((tag) => tag.textContent)).toEqual(["shop-web", "结算页", "bugfix", "PR #42"]);
-    expect(first.querySelector(".mlp-progress")?.textContent).toBe("◆ 2/4");
+    // Of its four tags only the shared facet shows: 结算页 is in its title, bugfix is nobody else's, PR #42 is a number.
+    expect([...first.querySelectorAll(".mlp-tag")].map((tag) => tag.textContent)).toEqual(["#shop-web"]);
+    expect(first.querySelector(".mlp-progress")?.textContent).toBe("2/4");
     expect(first.textContent).toContain("当前：维护者审查");
     expect(first.querySelector(".mlp-match")?.textContent).toBe("命中PR/Issue：PR #42 fix(checkout): 窄屏下结算按钮不再压住表单");
     expect(first.querySelector(".mlp-live")?.textContent).toBe("运行中");
@@ -580,7 +590,7 @@ describe("overview page: global search", () => {
     type(input, "nothing");
     press(input, "Enter");
     await flush();
-    expect(root.querySelector(".mlp-find-results")?.textContent).toContain("没找到。可以换成 PR 或 issue 编号");
+    expect(root.querySelector(".mlp-find-results")?.textContent).toContain("没找到，换个线索试试。");
 
     type(input, "slow");
     press(input, "Enter");
@@ -603,14 +613,15 @@ describe("overview page: kept sections", () => {
     await vi.waitFor(() => expect(root.querySelector(".mlp-ref")?.textContent).toContain("#42 fix(checkout): 窄屏下结算按钮不再压住表单"));
     const firstRef = root.querySelector<HTMLElement>(".mlp-ref")!;
     expect(firstRef.hasAttribute("data-unseen")).toBe(true);
-    expect(firstRef.textContent).toContain("当时的问题：手机上打开结算页，按钮压住了表单");
+    expect([...firstRef.querySelectorAll(".mlp-field-row")].map((row) => [row.querySelector(".mlp-field-label")?.textContent, row.querySelector(".mlp-field-text")?.textContent])).toEqual([["当时的问题", "手机上打开结算页，按钮压住了表单"]]);
     expect(firstRef.textContent).toContain("有新评论");
-    expect(root.textContent).toContain("正在扫描对话：已读 40 个（已列出 100 个），找到 2 个 PR/Issue");
-    expect(root.textContent).toContain("GitHub 回复提醒正常");
+    // One line, only while something holds: here the scan is still under way; all being well with GitHub, nothing is said of it.
+    expect(root.querySelector(".mlp-refs-status")?.textContent).toBe("正在扫描对话：已读 40 个（已列出 100 个），找到 2 个 PR/Issue");
+    expect(root.textContent).not.toContain("GitHub 回复提醒");
 
     const refsSearch = root.querySelector<HTMLInputElement>(".mlp-refs-search")!;
     type(refsSearch, "9999");
-    expect(root.querySelector(".mlp-refs")!.textContent).toContain("没找到。索引只收录在 codexhost 对话里出现过的链接。");
+    expect(root.querySelector(".mlp-refs")!.textContent).toBe("没找到。");
     type(refsSearch, "#3");
     expect([...root.querySelectorAll(".mlp-ref .mlp-ref-link")].map((link) => link.textContent)).toEqual(["#3 登录页按钮错位"]);
     type(refsSearch, "");
@@ -655,7 +666,7 @@ describe("overview page: kept sections", () => {
     await vi.waitFor(() => expect(root.querySelector(".mlp-tab")?.textContent).toBe("Conversations 2"));
     expect(root.querySelector('[data-status-tab="active"]')?.textContent).toBe("Active2");
     expect(lineOf(root, T.main).querySelector(".mlp-row-current")?.textContent).toBe("维护者审查");
-    expect(labelled(lineOf(root, T.main), "Go")).toBeTruthy();
+    expect(buttonIn(lineOf(root, T.main), "Go")).toBeTruthy();
     expect(root.querySelector<HTMLInputElement>(".mlp-find-input")?.placeholder).toBe("Number, link or words, for example 42");
     await showTab(harness, "refs");
     expect(root.textContent).toContain("PRs and issues");
@@ -688,7 +699,7 @@ describe("settings tab after the rename from Mainline", () => {
     const { root, invoke } = harness;
     await showTab(harness, "settings");
     expect(root.querySelector(".mlp-migrated")?.textContent).toBe(
-      "已从旧版「主线任务」复制数据。旧目录 ~/.codexhost/host-extension-data/mainline/ 仍在：确认无误后可以手动删除（里面的 backups/ 有你配置文件的完整备份）。0.10 以前开的子对话仍从这里读附件，删掉后它们就读不到这些文件了。",
+      "旧版「主线任务」的数据已复制过来。旧目录 ~/.codexhost/host-extension-data/mainline/ 还在，确认无误后可以删除；里面的 backups/ 有你配置文件的备份，0.10 以前开的子对话还从那里读附件。",
     );
     const rows = [...root.querySelectorAll<HTMLElement>(".mlp-integration")];
     expect(rows.map((row) => row.querySelector(".mlp-badge")?.textContent)).toEqual(["需要更新", "需要更新"]);
@@ -702,7 +713,7 @@ describe("settings tab after the rename from Mainline", () => {
     const english = await setup({ locale: "en-US", respond });
     await showTab(english, "settings");
     expect(english.root.querySelector(".mlp-migrated")?.textContent).toBe(
-      "Copied the data over from the earlier version, “Mainline”. The old folder ~/.codexhost/host-extension-data/mainline/ is still there: once everything looks right, you can delete it by hand (its backups/ folder holds full copies of your configuration files). Child conversations opened before 0.10 read their attachments from there; deleting it takes those files away from them.",
+      "The data of the earlier version, “Mainline”, was copied over. Its folder ~/.codexhost/host-extension-data/mainline/ is still there and can go once everything looks right; its backups/ holds copies of your configuration files, and child conversations opened before 0.10 still read their attachments from it.",
     );
     expect([...english.root.querySelectorAll(".mlp-integration .mlp-badge")].map((badge) => badge.textContent)).toEqual(["Needs update", "Needs update"]);
     const plain = await setup();
@@ -826,7 +837,7 @@ describe("favorites tab", () => {
       expect(cards().map((card) => card.dataset.favorite)).toEqual(["fav2", "fav1"]);
       const [first, second] = cards();
       expect(first!.textContent).toContain("第 12 轮 · 回复");
-      expect(first!.textContent).toContain("备注：发版规矩");
+      expect([first!.querySelector(".mlp-field-label")?.textContent, first!.querySelector(".mlp-field-text")?.textContent]).toEqual(["备注", "发版规矩"]);
       // A conversation without a known title shows its short id.
       expect(first!.querySelector(".mlp-favorite-title")!.textContent).toBe(`#${UNKNOWN.slice(0, 8)}`);
       expect(second!.querySelector(".mlp-favorite-title")!.textContent).toBe("修复结算页窄屏错位");

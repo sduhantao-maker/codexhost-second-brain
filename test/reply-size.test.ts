@@ -76,13 +76,14 @@ describe("the snapshot", () => {
       // The newest conversation in progress goes in full, tasks and all.
       const newestActive = Object.values(state.conversations).find((conversation) => conversation.status === "active")!;
       expect(reply.state!.conversations[newestActive.threadId]).toEqual(newestActive);
-      // An outline keeps what the list shows: title, status, last change, the current milestone, and
-      // the progress beside it. Read as a state (as every page reads it), the rest is empty.
+      // An outline keeps what the list shows: title, status, last change, the current milestone, the
+      // tags that can show (here every conversation shares all three), and the progress beside it.
+      // Read as a state (as every page reads it), the rest is empty.
       const old = Object.values(state.conversations)
         .filter((conversation) => conversation.status === "done")
         .sort((a, b) => a.updatedAt - b.updatedAt)[0]!;
       const read = normalizeStateV2(reply.state).conversations[old.threadId]!;
-      expect(read).toMatchObject({ title: old.title, status: "done", updatedAt: old.updatedAt, tags: [], spinoffs: [] });
+      expect(read).toMatchObject({ title: old.title, status: "done", updatedAt: old.updatedAt, tags: old.tags, spinoffs: [] });
       expect(read.milestones.map(({ title, state: s, tasks }) => [title, s, tasks.length])).toEqual([[old.milestones[2]!.title, "current", 0]]);
       expect(outline[old.threadId]).toEqual([2, 4]);
       // Unchanged, it is not sent again.

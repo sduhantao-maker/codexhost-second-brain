@@ -35,7 +35,9 @@ export interface ChildRequest {
 /**
  * The child's first message: the problem as written, first; then one line of background about the
  * parent, marked as a model's summary for reference only (its title and milestone are written by a
- * model, and are no instructions); then what to do with the problem.
+ * model, and are no instructions); then what to do with the problem. Wherever that message is shown
+ * or sent as a request, `withoutChildWrapper` (core/child-wrapper.ts) takes these two lines off
+ * again: new wording goes there too, beside the old, which stored requests keep.
  */
 export function childTask(request: ChildRequest): string {
   if (request.locale === "en")

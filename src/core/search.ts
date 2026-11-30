@@ -1,7 +1,9 @@
 /**
  * Finds conversations by any clue: a PR or issue number or link, a tag, words from the mainline,
- * its milestones and tasks, the codexhost title, or what was asked. Drafts take part too.
+ * its milestones and tasks, the codexhost title, or what was asked. Drafts take part too. Every tag
+ * is a clue, also one the surfaces do not show (one-off tags of earlier summaries).
  */
+import { withoutChildWrapper } from "./child-wrapper.js";
 import { conversationView, draftTags, type DraftFacts, type ViewSources } from "./conversation-view.js";
 import { flatten, type Favorite } from "./favorites.js";
 import { extractLinks, origin, type Ref, type RefIndex } from "./refs.js";
@@ -62,11 +64,13 @@ function fieldsOf(threadId: string, input: SearchInput, refs: readonly Ref[], fa
   if (threadTitle) fields.push({ field: "threadTitle", text: threadTitle });
   for (const favorite of input.favorites ?? [])
     if (favorite.threadId === threadId) fields.push({ field: "favorite", text: [favorite.text, favorite.note ?? ""].join("\n") });
+  // Requests, without the extension's lines around a child's problem (the first one comes without them).
   if (facts?.firstPrompt) fields.push({ field: "prompt", text: facts.firstPrompt });
   const prompt = own(sources.state.prompts, threadId);
-  if (prompt) fields.push({ field: "prompt", text: prompt.text });
+  if (prompt) fields.push({ field: "prompt", text: withoutChildWrapper(prompt.text) });
   for (const ref of refs)
-    for (const mention of ref.mentions) if (mention.threadId === threadId && mention.prompt) fields.push({ field: "prompt", text: mention.prompt });
+    for (const mention of ref.mentions)
+      if (mention.threadId === threadId && mention.prompt) fields.push({ field: "prompt", text: withoutChildWrapper(mention.prompt) });
   return fields;
 }
 
@@ -173,6 +177,7 @@ export function searchConversations(input: SearchInput): SearchResult[] {
         threadId,
         title: view.title,
         tags: view.tags,
+        shownTags: view.shownTags ?? [],
         status: view.status,
         draft: view.draft,
         progress: view.progress,

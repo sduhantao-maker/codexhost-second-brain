@@ -112,6 +112,19 @@ describe("conversation ops", () => {
     expect(recordPromptV2(state, "x", "# Files mentioned by the user:\n## a.png: /a.png\n## My request:\n看看这个", ctx())).toBe(true);
     expect(state.prompts.x?.text).toBe("看看这个");
   });
+
+  it("does not take a message the host sent for a request of the user's", () => {
+    const state = emptyStateV2();
+    expect(recordPromptV2(state, "x", "把按钮间距改大一点", ctx())).toBe(true);
+    // codexhost tells a conversation that a Thread it watches stopped: no request, the last one stands.
+    const notice = "[codexhost thread watch] Read each Thread's result, then continue your task:\n\n- [检查 iPad 横屏](thread://child): completed";
+    expect(recordPromptV2(state, "x", notice, ctx())).toBe(false);
+    expect(recordPromptV2(state, "x", `  \n${notice}`, ctx())).toBe(false);
+    expect(state.prompts.x?.text).toBe("把按钮间距改大一点");
+    // The user quoting those words later in a message of their own is a request.
+    expect(recordPromptV2(state, "x", "为什么会收到 [codexhost thread watch] 这种消息？", ctx())).toBe(true);
+    expect(state.prompts.x?.text).toBe("为什么会收到 [codexhost thread watch] 这种消息？");
+  });
 });
 
 describe("search", () => {
@@ -135,7 +148,9 @@ describe("search", () => {
 describe("protocol v2", () => {
   it("tells agents the milestones, current tasks and the rules", () => {
     const text = agentContextV2(conversationView(T.main, sampleSources()), { cli: "/x/mainline", policy: "ask", locale: "zh-CN" });
-    expect(text).toContain("【主线】本对话：「修复结算页在窄屏下错位」 #shop-web #结算页 #bugfix #PR #42");
+    // Only the tags worth showing: shop-web, which the child conversation has too. 结算页 is in the
+    // title, and no other conversation has bugfix or PR #42.
+    expect(text.split("\n")[0]).toBe("【主线】本对话：「修复结算页在窄屏下错位」 #shop-web");
     expect(text).toContain("里程碑（2/4）：✓ 定位原因：窄屏断点漏了结算页 → ✓ 提交 PR #42 → ● 维护者审查 → ○ 合并后验证");
     expect(text).toContain("▸ 回复 review 意见（正在做）");
     expect(text).toContain("修手机端菜单图标重叠（子对话「修复手机端菜单图标和标题重叠」）");

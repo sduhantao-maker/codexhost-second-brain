@@ -16,7 +16,6 @@ import type { ControllerHandle, LiveData, SurfaceAdapter } from "../src/ui/contr
 import { builder } from "../src/ui/dom.js";
 import { HOST_ATTRIBUTE, SETTLE_MS, startFavorites } from "../src/ui/favorites/index.js";
 import { cardNodes, COMPOSE_IDLE, type CardActions } from "../src/ui/hover/card.js";
-import { HOVER_CSS } from "../src/ui/hover/styles.js";
 import { hoverStrings } from "../src/ui/hover/strings.js";
 import { NOW, sampleSearchResults, sampleSnapshot, sampleView, T } from "./fixtures/v2.js";
 
@@ -318,17 +317,19 @@ describe("two-click buttons", () => {
 
   it("tell screen readers in the capsule, and in the hover card", () => {
     const opened: string[] = [];
-    const capsule = new Capsule({ doc: document, locale: "zh-CN", surface: "web", mutate: async () => undefined, spawn: async () => undefined, openThread: (id) => opened.push(id), anchor: () => null });
+    const capsule = new Capsule({ doc: document, locale: "zh-CN", surface: "web", mutate: async () => undefined, openThread: (id) => opened.push(id), anchor: () => null });
     document.body.append(capsule.host);
     disposers.push(() => capsule.destroy());
     capsule.update({ threadId: T.main, view: sampleView(T.main), settings: DEFAULT_SETTINGS, offline: false, now: NOW });
     const root = capsule.host.shadowRoot!;
     openCapsule(root);
-    const live = root.querySelector('.sr-only[role="status"]')!;
-    const spawn = root.querySelector<HTMLButtonElement>(".spinoff .btn.primary")!;
-    spawn.click();
+    // The status line sits beside the card, which is rebuilt on every change.
+    const live = root.querySelector('.root > .sr-only[role="status"]')!;
+    const spawn = () => root.querySelector<HTMLButtonElement>('.spinoff [data-spawn="s2"]')!;
+    spawn().click();
     expect(live.textContent).toBe("开子对话：3 秒内再点一次确认");
-    spawn.click();
+    expect(root.querySelector(".card [aria-live]")).toBeNull();
+    spawn().click();
     expect(live.textContent).toBe("");
 
     // The hover card is rebuilt on every change: its status line lives beside the card, not in it,
@@ -353,7 +354,7 @@ function openCapsule(root: ShadowRoot): void {
 }
 
 describe("the capsule's card", () => {
-  it("is a named dialog whose lines to other conversations take Enter and Space", () => {
+  it("is a named dialog whose ways to other conversations are buttons, which take Enter and Space", () => {
     const opened: string[] = [];
     const capsule = new Capsule({ doc: document, locale: "zh-CN", surface: "web", mutate: async () => undefined, openThread: (id) => opened.push(id), anchor: () => null });
     document.body.append(capsule.host);
@@ -365,23 +366,29 @@ describe("the capsule's card", () => {
     expect(card.getAttribute("role")).toBe("dialog");
     expect(card.getAttribute("aria-label")).toBe("主线：修复结算页在窄屏下错位");
 
-    const childRow = [...root.querySelectorAll<HTMLElement>(".section")].find((section) => section.querySelector(".section-title")?.textContent === "子对话")!.querySelector<HTMLElement>(".row")!;
-    expect(childRow.getAttribute("role")).toBe("button");
-    expect(childRow.tabIndex).toBe(0);
-    press(childRow, "Enter");
-    const spawned = [...root.querySelectorAll<HTMLElement>(".row")].find((row) => row.textContent?.startsWith("已开子对话"))!;
-    expect(spawned.tabIndex).toBe(0);
-    press(spawned, " ");
+    // The disclosure row's buttons say whether their section is open.
+    const children = () => card.querySelector<HTMLButtonElement>('button[data-disclose="children"]')!;
+    expect(children().getAttribute("aria-expanded")).toBe("false");
+    press(children(), "Enter");
+    // The card is drawn anew: the button in its place says it is open, and which section it opened.
+    expect(children().getAttribute("aria-expanded")).toBe("true");
+    expect(children().getAttribute("aria-controls")).toBe(card.querySelector('[data-section="children"]')!.id);
+    const child = card.querySelector<HTMLElement>('[data-section="children"] button.child')!;
+    press(child, "Enter");
+    expect(opened).toEqual([T.child]);
     // A task carried by a child conversation: a button to it inside the task's line.
-    const byChild = root.querySelector<HTMLButtonElement>(".row.task button.by-child")!;
-    expect(byChild.textContent).toBe(" · 子对话「修复手机端菜单图标和标题重叠」");
-    byChild.click();
-    expect(opened).toEqual([T.child, T.child, T.child]);
+    openCapsule(root);
+    press(card.querySelector<HTMLButtonElement>('button[data-disclose="milestones"]')!, " ");
+    const byChild = card.querySelector<HTMLButtonElement>(".task button.task-child")!;
+    expect(byChild.textContent).toBe("子对话「修复手机端菜单图标和标题重叠」");
+    press(byChild, " ");
+    expect(opened).toEqual([T.child, T.child]);
 
-    // The child's own card: the line to its parent.
+    // The child's own card: the way to its parent.
     capsule.update({ threadId: T.child, view: sampleView(T.child), settings: DEFAULT_SETTINGS, offline: false, now: NOW });
-    const parent = root.querySelector<HTMLElement>(".related")!;
-    expect(parent.getAttribute("role")).toBe("button");
+    openCapsule(root);
+    const parent = card.querySelector<HTMLButtonElement>('button.rel[data-role="parent"]')!;
+    expect(parent.tagName).toBe("BUTTON");
     press(parent, "Enter");
     expect(opened.at(-1)).toBe(T.main);
   });
@@ -492,73 +499,18 @@ describe("less motion", () => {
     }
   });
 
-  it("stops the overview's transitions", () => {
-    const css = readFileSync(path.resolve("src/page/style.css"), "utf8");
+  it("stands the overview's dot matrix still, the only thing on the page that moves", () => {
+    const css = readFileSync(path.resolve("src/page/style.css"), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
     const block = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/u.exec(css)?.[1] ?? "";
-    for (const selector of [".mlp-row", ".mlp-row-chevron svg"]) expect(block).toContain(selector);
-    // Every class with a transition is in that block.
-    const moving = [...css.matchAll(/\n(\.[^{]+)\{[^}]*\btransition:/gu)].flatMap((match) => match[1]!.split(",").map((selector) => selector.trim()));
-    for (const selector of moving) expect(block, selector).toContain(selector);
+    // What animates is the dot matrix's cells, and under reduced motion they stand still.
+    const animated = [...css.matchAll(/\n([^\n{}@]+)\{[^}]*\banimation:(?!\s*none\b)[^;]+;/gu)].map((match) => match[1]!.trim());
+    expect(animated).toEqual([".mlp-dots > i"]);
+    expect(block).toMatch(/\.mlp-dots > i \{\s*animation: none;/u);
+    // Nothing slides or fades: no transitions, no smooth scrolling in the style sheet.
+    expect(css).not.toMatch(/\btransition\s*:/u);
+    expect(css).not.toMatch(/scroll-behavior:\s*smooth/u);
   });
 });
 
-/** WCAG contrast of two opaque colours given as #rrggbb, the first painted over the second if it has alpha. */
-function contrast(foreground: string, background: string): number {
-  const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
-  const channel = (value: number) => {
-    const c = value / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance = (hex: string) => {
-    const [r, g, b] = rgb(hex).map(channel) as [number, number, number];
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a) as [number, number];
-  return (light + 0.05) / (dark + 0.05);
-}
-
-/** A tint (rgba) painted over an opaque colour. */
-function over(tint: string, base: string): string {
-  const [r, g, b, a] = /rgba\(([^)]+)\)/u.exec(tint)![1]!.split(",").map(Number) as [number, number, number, number];
-  const below = [1, 3, 5].map((at) => parseInt(base.slice(at, at + 2), 16));
-  return `#${[r, g, b].map((value, index) => Math.round(value * a + below[index]! * (1 - a)).toString(16).padStart(2, "0")).join("")}`;
-}
-
-describe("text contrast of the capsule and the hover card", () => {
-  const palettes = (css: string) => {
-    const read = (block: string) => Object.fromEntries([...block.matchAll(/--cxm-([\w-]+):\s*([^;]+);/gu)].map((match) => [match[1]!, match[2]!.trim()]));
-    const light = read(/\.root \{([\s\S]*?)\n\}/u.exec(css)![1]!);
-    return { light, dark: { ...light, ...read(/\.root\[data-scheme="dark"\] \{([\s\S]*?)\n\}/u.exec(css)![1]!) } };
-  };
-
-  it("is at least 4.5:1 for text on the card, the hover and the accent and amber tints, in both schemes", () => {
-    const sheets = { capsule: readFileSync(path.resolve("src/ui/styles.css"), "utf8"), hover: HOVER_CSS };
-    for (const [surface, css] of Object.entries(sheets))
-      for (const [scheme, colors] of Object.entries(palettes(css))) {
-        const card = colors["bg-solid"]!;
-        const on = { card, hover: over(colors.hover!, card), accent: over(colors["accent-soft"]!, card), amber: over(colors["amber-soft"]!, card) };
-        // Each colour of text, on the backgrounds it is drawn on.
-        const pairs: Array<[string, Array<keyof typeof on>]> = [
-          ["faint", ["card", "hover", "accent"]],
-          ["muted", ["card", "hover", "accent", "amber"]],
-          ["accent-text", ["card", "accent"]],
-          ["accent", ["card", "hover", "amber"]],
-          ["amber", ["card", "amber"]],
-          ["ok", ["card"]],
-          ["danger", ["card"]],
-          ...(colors.merged ? ([["merged", ["card"]]] as Array<[string, Array<keyof typeof on>]>) : []),
-        ];
-        for (const [name, backgrounds] of pairs)
-          for (const where of backgrounds) expect(contrast(colors[name]!, on[where]), `${surface} ${scheme}: ${name} on ${where}`).toBeGreaterThanOrEqual(4.5);
-      }
-  });
-
-  it("puts dark text on the accent and danger buttons in the dark scheme", () => {
-    const capsule = readFileSync(path.resolve("src/ui/styles.css"), "utf8");
-    expect(capsule).toMatch(/\.root\[data-scheme="dark"\] button\.btn\.primary \{\s*color: #10141c;/u);
-    expect(capsule).toMatch(/\.root\[data-scheme="dark"\] button\.btn\[data-confirm\] \{\s*color: #10141c;/u);
-    expect(contrast("#10141c", "#7aa7ff")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#10141c", "#ff7b72")).toBeGreaterThanOrEqual(4.5);
-    expect(HOVER_CSS).toMatch(/--cxm-on-accent: #10141c;/u);
-  });
-});
+// The contrast of the capsule's, the hover card's and the ★ button's colors in both schemes is
+// checked against the design's tokens in test/ui-tokens.test.ts.

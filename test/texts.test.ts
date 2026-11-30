@@ -237,11 +237,10 @@ describe("English has no Chinese punctuation", () => {
       locale: "en",
       surface: "desktop",
       mutate: async () => {
-        throw new Error("[INVALID_ARGUMENT] That milestone exists already");
+        throw new Error("[INVALID_ARGUMENT] That spin-off exists already");
       },
-      spawn: async () => undefined,
       openThread: (threadId) => opened.push(threadId),
-      call: async (method) => (method === "search" ? english(sampleSearchResults()) : []),
+      call: async (method) => (method === "spawn" ? { childThreadId: "kid-1" } : { ok: true }),
       anchor: () => ({ x: 400, top: 60 }),
     });
     document.body.append(capsule.host);
@@ -253,28 +252,25 @@ describe("English has no Chinese punctuation", () => {
     take();
     open(root);
     take();
-    // A two-click button armed, an edit that failed, a search.
-    [...root.querySelectorAll<HTMLButtonElement>(".spinoff button")][0]!.click();
-    root.querySelector<HTMLButtonElement>('.milestone[data-state="current"] .btn.primary')!.click();
+    // A two-click button armed, a change that failed, each section of the card open.
+    root.querySelector<HTMLButtonElement>(".spinoff [data-spawn]")!.click();
+    take();
+    root.querySelector<HTMLButtonElement>(".spinoff button.keep")!.click();
     await flush();
     take();
-    root.querySelector<HTMLButtonElement>('.head button[aria-label="Find a conversation"]')!.click();
-    const input = root.querySelector<HTMLInputElement>("input.search-input")!;
-    input.value = "1081";
-    input.dispatchEvent(new Event("input"));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    take();
-    // The card waits while the search field has the focus.
-    input.blur();
-    await flush();
+    for (const section of ["milestones", "children", "refs"]) {
+      root.querySelector<HTMLButtonElement>(`.card button[data-disclose="${section}"]`)!.click();
+      take();
+    }
     // Several PRs with news, offline, then a conversation without a mainline.
     capsule.update({ threadId: T.main, view: english(sampleView(T.main)), settings: DEFAULT_SETTINGS, offline: true, now: NOW, alerts: english([ref42, refWidgets]) });
     take();
     capsule.update({ threadId: T.old, view: english(sampleView(T.old)), settings: DEFAULT_SETTINGS, offline: false, now: NOW, alerts: [] });
     if (!root.querySelector(".root")!.hasAttribute("data-open")) open(root);
     take();
-    expect(root.querySelector(".draft-form")).not.toBeNull();
-    expect(texts.join("\n")).toContain("Milestones (2/4)");
+    expect(root.querySelector(".card .meta .draft")).not.toBeNull();
+    expect(texts.join("\n")).toContain("Milestones");
+    expect(texts.join("\n")).toContain("Not changed: That spin-off exists already");
     expect(offending(texts, CHINESE_PUNCTUATION)).toEqual([]);
   });
 
@@ -284,19 +280,25 @@ describe("English has no Chinese punctuation", () => {
     const actions: CardActions = {
       open: () => undefined,
       expand: () => undefined,
+      disclose: () => undefined,
+      clip: () => undefined,
       followed: () => undefined,
       compose: () => undefined,
       type: () => undefined,
       attach: () => undefined,
       detach: () => undefined,
       spawn: () => undefined,
+      keep: () => undefined,
+      dismiss: () => undefined,
       seen: () => undefined,
       summarize: () => undefined,
     };
     const ctx = (extra: Partial<CardContext> = {}): CardContext => ({ h, t, now: NOW, expanded: new Set(), actions, compose: COMPOSE_IDLE, ...extra });
     const files = [{ id: "a", name: "screen.png", size: 120_000, kind: "image" as const }, { id: "b", name: "clip.mov", size: 40_000_000, kind: "video" as const }];
     const contexts: Array<[Parameters<typeof cardNodes>[0], CardContext]> = [
-      [{ kind: "view", view: english(sampleView(T.main)) }, ctx({ summaryRefused: true })],
+      [{ kind: "view", view: english(sampleView(T.main)) }, ctx({ summaryRefused: true, open: "milestones" })],
+      [{ kind: "view", view: english(sampleView(T.main)) }, ctx({ open: "children", changeFailed: { message: "Not changed: the text is empty", cause: "text is empty" } })],
+      [{ kind: "view", view: english(sampleView(T.main)) }, ctx({ open: "refs", compose: { ...COMPOSE_IDLE, armed: "dismiss:s2" } })],
       [{ kind: "view", view: english(sampleView(T.child)) }, ctx({ summarizing: true, compose: { ...COMPOSE_IDLE, result: { ok: true, childThreadId: T.child, title: "Video does not open" } } })],
       [
         { kind: "view", view: english(sampleView(T.old)) },
@@ -304,7 +306,7 @@ describe("English has no Chinese punctuation", () => {
       ],
       [{ kind: "view", view: english(sampleView(T.old)) }, ctx({ compose: { open: true, text: "x", files, armed: "new", busy: true, uploading: 40 } })],
       [{ kind: "loading" }, ctx()],
-      [{ kind: "error", message: "codexhost did not answer" }, ctx()],
+      [{ kind: "error", message: "codexhost did not answer", cause: "Extension backend could not complete the call" }, ctx()],
     ];
     const texts: string[] = [];
     for (const [content, context] of contexts) {
@@ -313,6 +315,7 @@ describe("English has no Chinese punctuation", () => {
       texts.push(...shown(card));
     }
     expect(texts.join("\n")).toContain("Could not open it: codexhost did not answer");
+    expect(texts.join("\n")).toContain("Could not load");
     expect(offending(texts, CHINESE_PUNCTUATION)).toEqual([]);
     // Sizes as the card says them: "1 GB", not "1.0 GB" (formatSize drops the ".0").
     expect(t.tooMuch(formatSize(ATTACH_MAX_TOTAL_BYTES))).toBe("Attachments may add up to 1 GB at most");
@@ -475,7 +478,7 @@ describe("backend errors, said by what caused them", () => {
       ["NO_THREAD", "No current conversation", "找不到这个对话", "That conversation cannot be found"],
       ["LOCKED", "The mainline state is busy; try again in a moment", "主线数据正在写入，请稍后再试", "The mainline data is being written; try again in a moment"],
       ["INVALID_ARGUMENT", "agent must be claude or codex", "内容不符合要求：agent must be claude or codex", "Not accepted: agent must be claude or codex"],
-      ["PENDING", "No answer from codexhost yet", "codexhost 没有及时答复，子对话可能还在打开：开好后会出现在本对话下方，先不要再点", "No answer from codexhost yet; the child may still open under this conversation"],
+      ["PENDING", "No answer from codexhost yet", "codexhost 还没答复，子对话可能还在打开，先不要再点", "No answer from codexhost yet; the child may still be opening, do not select it again"],
       ["NEWER_VERSION", "state.json was written by a newer version", "数据文件是更新版本的第二大脑插件写的，这里没有改动它；请更新插件", "A data file was written by a newer version of Second Brain and was left as it is; update the extension"],
       [undefined, "Extension backend is not active", "操作没有成功：Extension backend is not active", "That did not work: Extension backend is not active"],
       ["SOMETHING_NEW", "A code from a later version", "操作没有成功：A code from a later version", "That did not work: A code from a later version"],
@@ -485,8 +488,9 @@ describe("backend errors, said by what caused them", () => {
       expect(pageStrings("zh-CN").error(code, wired)).toBe(zh);
       expect(pageStrings("en").error(code, wired)).toBe(en);
     }
-    expect(pageStrings("zh-CN").error("NO_SUMMARIZER", "[NO_SUMMARIZER] x")).toContain("「其他 Agent（如 pi、DeepSeek、Grok）的对话」选的是「不凝练，不发给任何模型」");
-    expect(pageStrings("en").error("NO_SUMMARIZER", "[NO_SUMMARIZER] x")).toContain("“Conversations of other agents (pi, DeepSeek, Grok, …)” is “Do not summarize; send them to no model”");
+    // Which setting keeps it from a model, and the one action: in a line.
+    expect(pageStrings("zh-CN").error("NO_SUMMARIZER", "[NO_SUMMARIZER] x")).toBe("没有凝练：这个 Agent 的对话按设置不发给模型；要凝练，先在「设置」里为其他 Agent 选一个模型。");
+    expect(pageStrings("en").error("NO_SUMMARIZER", "[NO_SUMMARIZER] x")).toBe("Not summarized: the settings send this agent's conversations to no model; choose one for other agents in Settings first.");
     expect(strings("zh-CN").error("LOCKED", "[LOCKED] busy")).toBe("主线数据正在写入，请稍后再试");
     expect(strings("zh-CN").error("UNKNOWN_ITEM", "[UNKNOWN_ITEM] No task t9")).toBe("这一项已经不存在了");
     expect(errorText("zh-CN", "NEWER_VERSION", "x", true)).toBe("主线的数据文件是更新版本的插件写的，这个版本不读也不改它。请把第二大脑插件更新到最新版本。");
@@ -550,22 +554,24 @@ describe("the overview's texts", () => {
     expect(en.pinnedNote(["the title", "the tags", "2 milestones"])).toBe("You changed the title, the tags and 2 milestones by hand; the model leaves them alone.");
   });
 
-  it("say when GitHub checking starts", () => {
+  it("say on the PR tab only what holds, in one line: the scan under way, conversations it could not read, GitHub not reachable", () => {
     const zh = pageStrings("zh-CN");
-    expect(zh.githubStatus(true, undefined, undefined, NOW, 0)).toBe("GitHub 回复提醒已开启，有 PR 或 issue 后开始检查");
-    expect(zh.githubStatus(true, undefined, undefined, NOW, 3)).toBe("GitHub 回复提醒即将开始");
-    expect(pageStrings("en").githubStatus(true, undefined, undefined, NOW, 0)).toBe("GitHub reply alerts on; checking starts once a PR or issue shows up");
+    const en = pageStrings("en");
+    expect(zh.joinNotices([zh.refsScanning(40, 100, 2), zh.refsUnreadable(3), zh.githubUnavailable("gh is not logged in")])).toBe(
+      "正在扫描对话：已读 40 个（已列出 100 个），找到 2 个 PR/Issue；3 个对话 codexhost 读不出来，已跳过；GitHub 回复提醒暂不可用：gh is not logged in",
+    );
+    expect(en.joinNotices([en.refsUnreadable(1), en.githubUnavailable("gh is not logged in")])).toBe("Skipped 1 conversation codexhost cannot read; GitHub reply alerts unavailable: gh is not logged in");
   });
 
-  it("show the way to the overview that the capsule's surface has", () => {
-    expect(strings("zh-CN").overviewHint.desktop).toBe("完整总览与 Agent 协作：设置 → 插件页面 → 第二大脑");
-    expect(strings("zh-CN").overviewHint.web).toBe("完整总览与 Agent 协作：左侧「插件」→「第二大脑」");
+  it("leave the capsule's card without a line on where the overview is: the README says it", () => {
     const capsule = new Capsule({ doc: document, locale: "zh-CN", surface: "web", mutate: async () => undefined, openThread: () => undefined, anchor: () => null });
     document.body.append(capsule.host);
     disposers.push(() => capsule.destroy());
     capsule.update({ threadId: T.main, view: sampleView(T.main), settings: DEFAULT_SETTINGS, offline: false, now: NOW });
     open(capsule.host.shadowRoot!);
-    expect(capsule.host.shadowRoot!.querySelector(".hint")?.textContent).toBe("完整总览与 Agent 协作：左侧「插件」→「第二大脑」");
+    expect(capsule.host.shadowRoot!.querySelector(".card .head")).not.toBeNull();
+    expect(capsule.host.shadowRoot!.querySelector(".hint")).toBeNull();
+    expect(capsule.host.shadowRoot!.textContent).not.toContain("插件页面");
   });
 });
 

@@ -6,7 +6,7 @@ import type { StateV2 } from "../core/conversation.js";
 import type { ConversationView } from "../core/conversation-view.js";
 import { DEFAULT_SETTINGS, localeOf, type Settings, type ThreadInfo } from "../core/model.js";
 import type { RefView } from "../core/refs.js";
-import type { MutateV2Params, Reveal, SnapshotParams, SnapshotResultV2 } from "../core/rpc.js";
+import { SUMMARIZING_LISTED, type MutateV2Params, type Reveal, type SnapshotParams, type SnapshotResultV2 } from "../core/rpc.js";
 import { Capsule, type Anchor } from "./capsule.js";
 
 export interface LiveData {
@@ -22,6 +22,8 @@ export interface LiveData {
   hosts?: Record<string, string>;
   /** A saved passage to show in the open conversation. */
   reveal?: Reveal;
+  /** Conversations being summarized right now, whoever asked (the snapshot's `summarizer.summarizing`). */
+  summarizing?: string[];
 }
 
 export interface SurfaceAdapter {
@@ -63,6 +65,12 @@ export interface ControllerHandle {
   subscribe(listener: (version: string, data: LiveData) => void): () => void;
   /** The conversation open on this surface, null when none is. */
   current(): string | null;
+}
+
+/** The conversations a snapshot says are being summarized now; nothing when it names none. */
+function summarizingOf(result: SnapshotResultV2): string[] | undefined {
+  const ids = result.summarizer?.summarizing;
+  return Array.isArray(ids) && ids.length ? ids.filter((id): id is string => typeof id === "string").slice(0, SUMMARIZING_LISTED) : undefined;
 }
 
 export const POLL_MS = 2000;
@@ -177,13 +185,10 @@ export function startController(adapter: SurfaceAdapter): ControllerHandle {
           await adapter.invoke("mutate", { ...params, ...hostParams(adapter, params.threadId) });
           await refresh();
         },
-        spawn: async (spinoffId: string) => {
-          if (!current) return;
-          await adapter.invoke("spawn", { threadId: current, spinoffId, ...hostParams(adapter, current) });
-          await refresh();
-        },
         openThread: (threadId, hostId) => (hostId ? adapter.openThread(threadId, hostId) : adapter.openThread(threadId)),
         call: (method, params) => adapter.invoke(method, params),
+        refresh: () => refresh(),
+        hostOf: (threadId) => hostParams(adapter, threadId).hostId,
         anchor: () => adapter.anchor(),
         storage: safeStorage(view),
       });
@@ -209,6 +214,7 @@ export function startController(adapter: SurfaceAdapter): ControllerHandle {
       offline,
       now: Date.now(),
       alerts: data?.alerts ?? [],
+      summarizing: Boolean(current && data?.summarizing?.includes(current)),
     });
   };
 
@@ -256,6 +262,7 @@ export function startController(adapter: SurfaceAdapter): ControllerHandle {
       const wasOffline = offline;
       offline = false;
       if (result.state) {
+        const summarizing = summarizingOf(result);
         data = {
           state: result.state,
           info: result.info ?? {},
@@ -264,6 +271,7 @@ export function startController(adapter: SurfaceAdapter): ControllerHandle {
           alerts: result.alerts ?? [],
           parents: result.parents ?? {},
           hosts: result.hosts ?? {},
+          ...(summarizing ? { summarizing } : {}),
           ...(result.command ? { command: result.command } : {}),
           ...(result.reveal ? { reveal: result.reveal } : {}),
         };

@@ -1,7 +1,11 @@
 /**
- * Made-up demo data for the README images: an online shop project (`acme/shop-web`), in Chinese
- * and in English. Nothing here comes from a real conversation; every title, request, milestone,
- * PR and issue is fictional, and the thread ids are invented.
+ * Made-up demo data for the README images: an online shop project (`acme/shop-web`) and its docs
+ * site, in Chinese and in English. Nothing here comes from a real conversation; every title,
+ * request, milestone, PR and issue is fictional, and the thread ids are invented. Tags are facets,
+ * as a model now writes them: the project (`shop-web`, `docs-site`) and the kind of work (修复 /
+ * bugfix, 新功能 / feature, 文档 / docs), each shared by several conversations, so the real rule
+ * (core/tags.ts) shows them; a kind only one conversation has, or one its title already says, is
+ * left out as it would be.
  */
 import type { Conversation, StateV2 } from "../../src/core/conversation.js";
 import type { Favorite } from "../../src/core/favorites.js";
@@ -21,6 +25,7 @@ export const IDS = {
   export: "c2b6e8f4-7a1d-4c95-8e37-5b0f2d9a6c13",
   lazyload: "91d7a3c5-6e2b-4f80-b4a9-3e5f7c1d8062",
   perf: "4e8a2d6f-9c3b-4a17-b5e0-8d1f6c2a9e34",
+  apiref: "6f2c8e14-0b7d-4a93-9e51-3c8a7d2f6b09",
 } as const;
 
 type Key = keyof typeof IDS;
@@ -49,6 +54,8 @@ export interface Demo {
   sidebar: SidebarGroup[];
   /** The conversation open beside the hover card (the hero image), only sketched there. */
   open: { threadId: string; title: string };
+  /** The key of the PR with a long title and a long request, for the PR tab's checks. */
+  longRef: string;
   /** The conversation a passage is selected in (saving a reply). */
   save: { threadId: string; title: string; user: string; reply: string[]; passage: string };
   /**
@@ -86,9 +93,10 @@ interface Words {
   docs: { milestones: [string, string, string]; tasks: [string, string] };
   export: { milestones: [string, string, string] };
   lazyload: { milestones: [string, string, string] };
+  apiref: { milestones: [string, string, string] };
   prompts: { login: string; coupon: string; perf: string };
   firstPrompts: Record<Key, string>;
-  refs: { pr42: string; issue39: string; pr45: string; issue38: string; pr31: string };
+  refs: { pr42: string; issue39: string; pr45: string; issue38: string; pr31: string; issue36: string; pr47: string; pr48: string; note48: string };
   /** The user's message, and the reply: its first paragraph is the passage selected and saved. */
   save: { user: string; reply: [string, string, string] };
   favorites: { note: string; chat: string; mine: string };
@@ -119,9 +127,10 @@ const ZH: Words = {
     export: "订单导出 CSV",
     lazyload: "商品图懒加载",
     perf: "首页性能检查",
+    apiref: "补 API 示例",
   },
   titles: {
-    login: "修复登录页在窄屏下错位",
+    login: "解决登录页在窄屏下错位",
     ipad: "检查 iPad 横屏下的登录页",
     coupon: "购物车结算加优惠券",
     payment: "升级支付 SDK 到 v3",
@@ -129,16 +138,18 @@ const ZH: Words = {
     docs: "更新部署文档",
     export: "订单列表导出 CSV",
     lazyload: "商品详情页图片懒加载",
+    apiref: "给 API 参考补上示例代码",
   },
   tags: {
-    login: ["shop-web", "登录页", "响应式", "PR #42"],
-    ipad: ["shop-web", "登录页", "iPad"],
-    coupon: ["shop-web", "购物车", "优惠券", "Issue #38"],
-    payment: ["shop-web", "支付", "PR #45"],
-    search: ["shop-web", "搜索", "拼音"],
-    docs: ["docs-site", "部署"],
-    export: ["shop-web", "订单", "CSV"],
-    lazyload: ["shop-web", "性能", "PR #31"],
+    login: ["shop-web", "修复"],
+    ipad: ["shop-web", "修复"],
+    coupon: ["shop-web", "新功能"],
+    payment: ["shop-web", "升级"],
+    search: ["shop-web", "新功能"],
+    docs: ["docs-site", "文档"],
+    export: ["shop-web", "新功能"],
+    lazyload: ["shop-web", "性能"],
+    apiref: ["docs-site", "文档"],
   },
   login: {
     milestones: ["复现问题并找到原因", "提交 PR #42", "处理评审意见", "合并并验证线上"],
@@ -153,6 +164,7 @@ const ZH: Words = {
   docs: { milestones: ["整理现有步骤", "补上回滚说明", "请运维同事审阅"], tasks: ["写清环境变量", "补回滚命令"] },
   export: { milestones: ["确定导出字段", "后台生成 CSV", "大文件分批下载"] },
   lazyload: { milestones: ["找出首屏大图", "接入懒加载", "提交 PR #31"] },
+  apiref: { milestones: ["列出缺示例的接口", "补上示例", "预览后上线"] },
   prompts: {
     login: "评审说按钮间距再大一点，改完把截图也更新一下",
     coupon: "过期的券现在直接报错，改成给个提示",
@@ -168,6 +180,7 @@ const ZH: Words = {
     export: "订单列表加一个导出 CSV 的按钮",
     lazyload: "商品详情页的图片太多，首屏加载慢",
     perf: "首页打开有点慢，帮我看看是哪里拖慢的",
+    apiref: "API 参考里很多接口没有示例，补一下",
   },
   refs: {
     pr42: "改好了，提个 PR 吧",
@@ -175,6 +188,11 @@ const ZH: Words = {
     pr45: "回归测试都过了，提 PR",
     issue38: "优惠码大小写不一致时会用不了，先记个 issue",
     pr31: "可以提交了",
+    issue36: "两张优惠券叠加时合计算错了，先开个 issue 记下来",
+    pr47: "结算页把省下的金额也显示出来，优惠券和满减分开列",
+    pr48:
+      "订单列表导出 CSV 时，大于一万行的要分批下载，每批写清第几批、共几批；表头用中文，金额保留两位小数，时间用本地时区，导出失败的批次可以单独重试，不要整份重来；导出前先估算行数和文件大小告诉用户，超过五十万行的建议改用后台任务，做完发通知，下载链接保留七天，过期自动清理，权限和订单列表本身一致",
+    note48: "等后端分页接口上线后再合并，先在测试环境用十万行的数据跑一遍",
   },
   save: {
     user: "登录页在手机上按钮错位了，帮我看看是什么原因",
@@ -216,6 +234,7 @@ const EN: Words = {
     export: "Export orders as CSV",
     lazyload: "Lazy-load images",
     perf: "Home page speed",
+    apiref: "API examples",
   },
   titles: {
     login: "Fix the login page layout on narrow screens",
@@ -226,16 +245,18 @@ const EN: Words = {
     docs: "Update the deployment guide",
     export: "Export the order list as CSV",
     lazyload: "Lazy-load product page images",
+    apiref: "Add code samples to the API reference",
   },
   tags: {
-    login: ["shop-web", "login-page", "responsive", "PR #42"],
-    ipad: ["shop-web", "login-page", "iPad"],
-    coupon: ["shop-web", "cart", "coupons", "Issue #38"],
-    payment: ["shop-web", "payments", "PR #45"],
-    search: ["shop-web", "search", "pinyin"],
-    docs: ["docs-site", "deploy"],
-    export: ["shop-web", "orders", "CSV"],
-    lazyload: ["shop-web", "performance", "PR #31"],
+    login: ["shop-web", "bugfix"],
+    ipad: ["shop-web", "bugfix"],
+    coupon: ["shop-web", "feature"],
+    payment: ["shop-web", "upgrade"],
+    search: ["shop-web", "feature"],
+    docs: ["docs-site", "docs"],
+    export: ["shop-web", "feature"],
+    lazyload: ["shop-web", "performance"],
+    apiref: ["docs-site", "docs"],
   },
   login: {
     milestones: ["Reproduce it and find the cause", "Open PR #42", "Address the review", "Merge and check production"],
@@ -250,6 +271,7 @@ const EN: Words = {
   docs: { milestones: ["Collect the current steps", "Add how to roll back", "Have ops review it"], tasks: ["List the environment variables", "Write the rollback commands"] },
   export: { milestones: ["Agree on the columns", "Build the CSV on the server", "Download large files in parts"] },
   lazyload: { milestones: ["Find the large images above the fold", "Lazy-load them", "Open PR #31"] },
+  apiref: { milestones: ["List the endpoints without samples", "Write the samples", "Preview and publish"] },
   prompts: {
     login: "The reviewer wants more space between the buttons; update the screenshots too",
     coupon: "An expired coupon fails the whole order; show a notice instead",
@@ -265,6 +287,7 @@ const EN: Words = {
     export: "Add an Export CSV button to the order list",
     lazyload: "The product page loads slowly with all those images",
     perf: "The home page feels slow, find out what holds it up",
+    apiref: "Many endpoints in the API reference have no example; add them",
   },
   refs: {
     pr42: "Looks good, open a PR",
@@ -272,6 +295,11 @@ const EN: Words = {
     pr45: "The regression tests pass, open the PR",
     issue38: "Coupon codes fail when the case differs; file an issue for now",
     pr31: "Ship it",
+    issue36: "Two coupons together give the wrong total; open an issue for it first",
+    pr47: "Show what the customer saved at checkout, coupons and amount-off apart",
+    pr48:
+      "Exporting the order list as CSV: over ten thousand rows, download in parts and say which part of how many; keep two decimals for amounts, local time for dates, let a failed part be retried on its own, estimate rows and size first, and over half a million rows run it in the background and notify",
+    note48: "Merge once the paging API is live; run it on the staging data with a hundred thousand rows first",
   },
   save: {
     user: "The login buttons are misaligned on phones, can you find out why?",
@@ -441,7 +469,19 @@ export function demo(locale: Locale, now: number): Demo {
     updatedAt: ago(DAY),
   };
 
-  const conversations = { login, ipad, coupon, payment, search, docs, export: exportCsv, lazyload };
+  const apiref: Conversation = {
+    threadId: IDS.apiref,
+    title: w.titles.apiref,
+    tags: w.tags.apiref,
+    status: "done",
+    milestones: w.apiref.milestones.map((title, index) => ({ id: `am${index + 1}`, title, state: "done" as const, doneAt: ago(3 * DAY + (3 - index) * HOUR), tasks: [] })),
+    spinoffs: [],
+    summary: summary(ago(3 * DAY)),
+    createdAt: ago(4 * DAY),
+    updatedAt: ago(3 * DAY),
+  };
+
+  const conversations = { login, ipad, coupon, payment, search, docs, export: exportCsv, lazyload, apiref };
   const state: StateV2 = {
     version: 2,
     rev: 42,
@@ -461,9 +501,11 @@ export function demo(locale: Locale, now: number): Demo {
     payment: "idle",
     search: "idle",
     docs: "idle",
-    export: "idle",
+    // Its last turn failed (codexhost: "failed"): "Needs you" lists it first.
+    export: "failed",
     lazyload: "idle",
     perf: "idle",
+    apiref: "idle",
   };
   const harness: Record<Key, string> = {
     login: "claude-code",
@@ -475,6 +517,7 @@ export function demo(locale: Locale, now: number): Demo {
     export: "codex",
     lazyload: "claude-code",
     perf: "claude-code",
+    apiref: "codex",
   };
   const keys = Object.keys(IDS) as Key[];
   const info: Record<string, ThreadInfo> = Object.fromEntries(keys.map((key) => [IDS[key], { title: w.sidebar[key], status: status[key], harnessId: harness[key] }]));
@@ -500,6 +543,19 @@ export function demo(locale: Locale, now: number): Demo {
     ref("pr", 45, "Upgrade payment SDK to v3", "merged", [mention("payment", 5, ago(5 * HOUR), w.refs.pr45)], { at: ago(62 * MINUTE), reason: "merged", unseen: true }),
     ref("issue", 38, "Coupon codes are case-sensitive", "open", [mention("coupon", 2, ago(6 * HOUR), w.refs.issue38)]),
     ref("pr", 31, "Lazy-load product images", "merged", [mention("lazyload", 4, ago(DAY + HOUR), w.refs.pr31)]),
+    ref("issue", 36, "Coupon stacking breaks the order total", "closed", [mention("coupon", 3, ago(3 * DAY), w.refs.issue36)]),
+    // Its state not confirmed by GitHub yet: "Unconfirmed".
+    ref("pr", 47, "Show coupon savings at checkout", undefined, [mention("coupon", 7, ago(25 * MINUTE), w.refs.pr47)]),
+    {
+      ...ref(
+        "pr",
+        48,
+        "Export large order lists as CSV in parts: estimate the size first, download each part on its own with a retry for each failed part, check the totals against the database, and run exports of over half a million rows as a background job that sends a notification when it is done",
+        "open",
+        [mention("export", 3, ago(4 * DAY + HOUR), w.refs.pr48)],
+      ),
+      note: { text: w.refs.note48, threadId: IDS.export, at: ago(4 * DAY) },
+    },
   ];
   const workspace: Record<Key, string> = {
     login: "shop-web",
@@ -511,6 +567,7 @@ export function demo(locale: Locale, now: number): Demo {
     export: "shop-web",
     lazyload: "shop-web",
     perf: "shop-web",
+    apiref: "docs-site",
   };
   const scanned = (key: Key, turns: number, at: number): ScanRecord => ({
     turns,
@@ -535,6 +592,7 @@ export function demo(locale: Locale, now: number): Demo {
       [IDS.export]: scanned("export", 5, ago(4 * DAY)),
       [IDS.lazyload]: scanned("lazyload", 5, ago(DAY)),
       [IDS.perf]: scanned("perf", 2, ago(2 * DAY)),
+      [IDS.apiref]: scanned("apiref", 4, ago(3 * DAY)),
     },
     crawl: { done: true, listed: 128, finishedAt: ago(30 * MINUTE) },
     github: { lastPollAt: ago(2 * MINUTE) },
@@ -558,9 +616,12 @@ export function demo(locale: Locale, now: number): Demo {
     settings: { ...DEFAULT_SETTINGS },
     sidebar: [
       { workspace: "shop-web", rows: [row("login"), row("ipad"), row("coupon"), row("payment"), row("search"), row("perf"), row("lazyload"), row("export")] },
+      // The finished API examples conversation (three days old) is not listed: the hero image's window
+      // ends just below the card, and would cut its row in half.
       { workspace: "docs-site", rows: [row("docs")] },
     ],
     open: { threadId: IDS.coupon, title: w.titles.coupon },
+    longRef: refKey(REPO, 48),
     save: { threadId: IDS.login, title: w.titles.login, user: w.save.user, reply: w.save.reply, passage: w.save.reply[0] },
     host: w.host,
   };

@@ -19,8 +19,9 @@ export interface ApiThread {
 /**
  * One entry of `/v1/thread/list`. codexhost also sends `deepLink` and `recencyAt`. Its status is
  * `running` while a turn is active (also while it waits for the user's answer, which only a read
- * tells) and `completed`, `failed` or `interrupted` otherwise. A remote host's list names that host
- * on every entry (`hostId`); this machine's list names none.
+ * tells) and `completed`, `failed` (the last turn failed) or `interrupted` (the user stopped it)
+ * otherwise. A remote host's list names that host on every entry (`hostId`); this machine's list
+ * names none.
  */
 export interface ListedThread {
   threadId: string;
@@ -74,12 +75,18 @@ export class ApiNotReachedError extends Error {
   }
 }
 
+/**
+ * codexhost's state of a Thread as one of ours: a pending question waits for the user, a turn under
+ * way runs, and a last turn that failed is `failed`. A turn the user interrupted is no failure: that
+ * Thread is idle, like a completed one.
+ */
 export function normalizeStatus(status: unknown, pendingQuestions?: unknown): ThreadStatus {
   if (Array.isArray(pendingQuestions) && pendingQuestions.length > 0) return "waiting";
   if (typeof status !== "string") return "unknown";
   const value = status.toLowerCase();
   if (value === "running" || value === "inprogress" || value === "in_progress") return "running";
   if (value.includes("wait") || value.includes("input") || value.includes("approval")) return "waiting";
+  if (value === "failed") return "failed";
   return "idle";
 }
 

@@ -118,14 +118,19 @@ describe("cli", () => {
     const cli = harness({ CODEXHOST_THREAD_ID: "t1" });
     const created = await cli.run("new", "修复结算页窄屏错位", "--tags", "shop-web,结算页", "--plan", "定位原因|提交 PR|合并验证");
     expect(created.out).toContain("✓ 主线：「修复结算页窄屏错位」，3 个里程碑");
-    expect(created.out).toContain("#shop-web #结算页");
+    // No other conversation has these tags yet, and the title says 结算页: kept, for search only.
+    expect(created.out).toContain("✓ 标签已保存，只用于查找：shop-web、结算页（只显示别的对话也在用、标题里没有的，最多两个）");
     expect((await cli.run("doing", "读样式断点")).out).toContain("✓ 正在做：读样式断点");
     expect((await cli.run("done")).out).toContain("✓ 完成：读样式断点（阶段「定位原因」）");
     expect((await cli.run("reach")).out).toContain("✓ 达成里程碑「定位原因」，下一阶段「提交 PR」");
     expect((await cli.run("title", "修复结算页在窄屏下错位")).out).toContain("在窄屏下错位");
-    expect((await cli.run("tags", "add", "bugfix")).out).toContain("#bugfix");
+    // Once another conversation has shop-web too, it shows as a tag.
+    await harness({ CODEXHOST_THREAD_ID: "t2" }).run("new", "整理商品图片", "--tags", "shop-web");
+    expect((await cli.run("tags", "add", "bugfix")).out).toContain("✓ 标签：#shop-web；其余只用于查找：结算页、bugfix");
     expect((await cli.run("milestone", "add", "写回归测试")).out).toContain("✓ 里程碑已添加：「写回归测试」");
     const shown = await cli.run("show");
+    // The agent reads the tags worth showing only.
+    expect(shown.out.split("\n")[0]).toBe("【主线】本对话：「修复结算页在窄屏下错位」 #shop-web");
     expect(shown.out).toContain("里程碑（1/4）：✓ 定位原因 → ● 提交 PR → ○ 合并验证 → ○ 写回归测试");
     expect(shown.out).toContain(path.join(dir, "bin", "mainline"));
     const json = JSON.parse((await cli.run("show", "--json")).out) as { current: { title: string }; settings: unknown };
@@ -218,18 +223,24 @@ describe("cli", () => {
 
   it("records links and finds conversations by number or words", async () => {
     const cli = harness({ CODEXHOST_THREAD_ID: "t-side" });
-    await cli.run("new", "修复购物车商品丢失", "--tags", "shop-web,购物车");
+    await cli.run("new", "修复购物车商品丢失", "--tags", "shop-web,购物车,结账流程");
+    await harness({ CODEXHOST_THREAD_ID: "t-images" }).run("new", "整理商品图片", "--tags", "shop-web");
     const linked = await cli.run("link", "https://github.com/acme/widgets/pull/42", "切换页面时保留商品");
     expect(linked.out).toContain("acme/widgets#42");
     const other = harness({ CODEXHOST_THREAD_ID: "t-other" });
     const byNumber = await other.run("find", "42");
-    expect(byNumber.out).toContain("「修复购物车商品丢失」 #shop-web #购物车");
+    // The tags worth showing only: shop-web is shared, 购物车 is in the title, 结账流程 is nobody else's.
+    expect(byNumber.out).toContain("「修复购物车商品丢失」 #shop-web\n");
     expect(byNumber.out).toContain("对话：t-side");
     expect(byNumber.out).toContain("命中PR/Issue");
     // Looked up on GitHub before answering: the agent sees the PR as it is now.
     expect(byNumber.out).toContain("PR/Issue：PR #42 已合并「Keep the cart when switching pages」");
     expect(other.looked).toEqual(["repos/acme/widgets/issues/42"]);
     expect((await other.run("find", "购物车")).out).toContain("t-side");
+    // A tag that shows nowhere still finds its conversation, and says so.
+    const byHidden = await other.run("find", "结账流程");
+    expect(byHidden.out).toContain("「修复购物车商品丢失」 #shop-web\n  对话：t-side");
+    expect(byHidden.out).toContain("命中标签：结账流程");
     expect((await other.run("find", "9999")).out).toContain("没有找到「9999」");
     expect((await other.run("link", "not-a-link")).code).toBe(1);
   });

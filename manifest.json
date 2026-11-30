@@ -5,14 +5,14 @@
     "en": "Second Brain",
     "zh-CN": "第二大脑"
   },
-  "version": "0.10.6",
+  "version": "0.11.0",
   "description": {
-    "en": "Your attention is limited; get it back fast. Second Brain remembers what each conversation is doing, how far it got, and which replies are worth keeping. Rest the pointer on a conversation in the sidebar to see its mainline, milestones and tasks, or show them in the conversation header.",
-    "zh-CN": "有限的注意力，迅速收回。记住每个对话在做什么、做到哪一步、哪段回复值得留下。鼠标停在侧栏的对话上，就能看到它的主线、里程碑和支线任务；也可以显示在对话标题栏。"
+    "en": "Your attention is limited; get it back fast. Second Brain remembers what each conversation is doing, how far it got, and which replies are worth keeping. Rest the pointer on a conversation in the sidebar for a glance at where it is and what comes next; the overview starts with what needs you.",
+    "zh-CN": "有限的注意力，迅速收回。记住每个对话在做什么、做到哪一步、哪段回复值得留下。鼠标停在侧栏的对话上，一眼看清它到了哪、接着做什么；总览页先列出需要你的事。"
   },
   "details": {
-    "en": "**Your attention is limited; get it back fast.**\n\nSwitching between many conversations, it is easy to forget what each one is doing and how far it got, and the replies worth keeping end up scattered where nobody finds them again. Second Brain keeps track of that for you.\n\n- **One conversation, one mainline, written by a model.** After each reply, a small model reads the conversation and writes a specific title, distinctive tags, and the milestones reached, in progress and planned. It also marks a conversation done when its goal looks reached or dropped, and paused after 7 quiet days. What you edit by hand stays.\n- **Milestones and tasks.** Under the mainline are milestones (✓ reached, ● current, ○ planned), and between two milestones the concrete tasks.\n- **A glance from the sidebar.** Rest the pointer on a conversation in the sidebar and its mainline and milestones appear beside it, without opening it; a child conversation can be opened from the bottom of that card, with photos, files or videos attached.\n- **An optional capsule.** Turn it on in the settings to also see the mainline, the current milestone and the task in progress in the conversation header.\n- **Side issues become child conversations.** A new problem that comes up is noted as a spin-off, then opened as a child conversation from the sidebar hover card (two clicks to confirm); in the overview it can also be kept in the same conversation or dismissed.\n- **Find a conversation by a clue**, such as a PR or issue number. When someone reviews, merges or comments, the conversation the PR came from gets a 🔔 in the sidebar.\n- **Keep the replies worth keeping.** Select text in a conversation and click ★ Save, or tell the agent to save the last reply (with the agent integration installed). The overview's Favorites tab keeps every saved passage with where it came from; Go to passage opens the conversation with it highlighted.\n\nThe data stays on this machine. Two things leave it: for summaries, the conversation text, with secrets masked, goes to the provider of the model set for that conversation (Claude Haiku through your Claude Code login, or Codex; conversations of other agents only if you choose a model for them), and PR alerts read GitHub through your gh login. The agent integration changes only its own hook in `~/.claude/settings.json` and its own marked section in `~/.codex/AGENTS.md`, shows the exact change first, keeps a backup only you can read, and can be removed from the overview at any time. Remove it there before you uninstall the extension: uninstalling leaves the hook, the section and the data folder `~/.codexhost/host-extension-data/second-brain/` in place (the hook then says and records nothing).\n\nIdeas and bug reports are welcome in [GitHub Issues](https://github.com/sduhantao-maker/codexhost-second-brain/issues). I read every one and act on it as soon as I can.\n\n⭐ If Second Brain is useful to you, please give it a star on [GitHub](https://github.com/sduhantao-maker/codexhost-second-brain)! ⭐",
-    "zh-CN": "**有限的注意力，迅速收回。**\n\n在多个对话之间来回切换，很容易忘了每个对话在做什么、做到了哪一步；值得留下的回复也散在各处，过后找不回来。第二大脑替你记着这些。\n\n- **一个对话一条主线，由模型凝练。** 每轮回复结束后，插件调用小模型读对话，写出具体的标题、有辨识度的标签，并识别出已达成、正在推进和计划中的里程碑；看出目标已完成或已放下时把对话标为已完成，超过 7 天没动的标为暂停。你手动改过的保持不动。\n- **里程碑和支线任务。** 主线下面是里程碑（✓ 已达成、● 当前、○ 计划），两个里程碑之间是具体的支线任务。\n- **侧栏悬停就能看。** 鼠标停在侧栏的对话上，旁边弹出它的主线和里程碑，不用点开；卡片底部可以直接开子对话，还能附带照片、文件或视频。\n- **可选的主线胶囊。** 在设置里打开后，对话标题栏也会显示主线、当前里程碑和正在做的支线任务。\n- **引申问题开成子对话。** 对话中冒出的新问题先记为引申问题，可以在侧栏悬停卡片里开成子对话（连点两次确认）；在总览页还可以留在本对话处理或忽略。\n- **用线索找对话**，比如 PR 和 issue 编号；有人评审、合并或评论时，提出它的对话行上会挂一个 🔔。\n- **收藏值得留下的回复。** 在对话里选中文字点「★ 收藏」，或者让 Agent「收藏上一条回复」（需要装好 Agent 协作）。总览页的「收藏」页签集中保存，记着出处；点「跳回原文」打开对话并高亮那段话。\n\n数据只存在本机。会离开本机的只有两样：凝练时，对话内容（先遮掉密钥）发给这个对话所设模型的服务商（经你已登录的 Claude Code 调 Claude Haiku，或用 Codex；其他 Agent 的对话只在你为它们选了模型时发送）；PR 提醒经你已登录的 gh 读 GitHub。Agent 协作只增删它自己在 `~/.claude/settings.json` 里的一条 hook 和 `~/.codex/AGENTS.md` 里带标记的一段说明，修改前先给你看具体改动并备份（只有你能读），随时可以在总览页卸载。卸载插件前先在那里卸载 Agent 协作：卸载插件不会删掉这条 hook、这段说明和数据目录 `~/.codexhost/host-extension-data/second-brain/`（之后 hook 什么都不说、什么都不记）。\n\n有任何意见或问题，欢迎到 [GitHub Issues](https://github.com/sduhantao-maker/codexhost-second-brain/issues) 反馈，每一条我都会认真看，并尽快参考修改。\n\n⭐ 如果第二大脑对你有帮助，欢迎到 [GitHub](https://github.com/sduhantao-maker/codexhost-second-brain) 点个 Star！⭐"
+    "en": "**Your attention is limited; get it back fast.**\n\nSwitching between many conversations, it is easy to forget what each one is doing and how far it got, and the replies worth keeping end up scattered where nobody finds them again. Second Brain keeps track of that for you.\n\n- **One conversation, one mainline, written by a model.** After each reply, a small model reads the conversation and writes a specific title, at most two tags that other conversations share too (the project, the kind of work), and the milestones reached, in progress and planned, each named by its outcome in a few words. It also marks a conversation done when its goal looks reached or dropped, and paused after 7 quiet days. What you edit by hand stays.\n- **Milestones and tasks.** Under the mainline are milestones (✓ reached, ● current, ○ planned), and between two milestones the concrete tasks.\n- **A glance from the sidebar.** Rest the pointer on a conversation in the sidebar and a card beside it says what it is and its state in one word (running, needs you, failed, summarizing, done), then where it is now, what comes next, the last milestone reached and what you asked last; its milestones, child conversations and PRs open in place. A child conversation can be opened from the card's foot, with photos, files or videos attached.\n- **An overview that starts with what needs you.** On top: conversations whose last turn failed, that wait for your answer, that have news on their PRs and issues, or that have open spin-offs. Below, one dense row per conversation, and keys to get around without the mouse (j/k, Enter, o, / and Esc).\n- **An optional capsule.** Turn it on in the settings for one line in the conversation header: the state, the title, what it is doing now and how far it got. It opens the same card as the sidebar and edits nothing; titles, tags, milestones and tasks are edited on the overview.\n- **Side issues become child conversations.** A new problem that comes up is noted as a spin-off, then opened as a child conversation from the sidebar hover card (two clicks to confirm); in the overview it can also be kept in the same conversation or dismissed.\n- **Find a conversation by a clue**, such as a PR or issue number. When someone reviews, comments on, merges, closes or reopens it, the conversation the PR came from gets a small square beside its row in the sidebar; when that row is out of sight, ■ N at the top of the sidebar lists the news.\n- **Keep the replies worth keeping.** Select text in a conversation and click ★ Save, or tell the agent to save the last reply (with the agent integration installed). The overview's Favorites tab keeps every saved passage with where it came from; Go to passage opens the conversation with it highlighted.\n\nThe data stays on this machine. Two things leave it: for summaries, the conversation text, with secrets masked, goes to the provider of the model set for that conversation (Claude Haiku through your Claude Code login, or Codex; conversations of other agents only if you choose a model for them), with up to 30 of the most shared tags of other conversations that the same model summarizes anyway, secrets masked first; and PR alerts read GitHub through your gh login. The agent integration changes only its own hook in `~/.claude/settings.json` and its own marked section in `~/.codex/AGENTS.md`, shows the exact change first, keeps a backup only you can read, and can be removed from the overview at any time. Remove it there before you uninstall the extension: uninstalling leaves the hook, the section and the data folder `~/.codexhost/host-extension-data/second-brain/` in place (the hook then says and records nothing).\n\nIdeas and bug reports are welcome in [GitHub Issues](https://github.com/sduhantao-maker/codexhost-second-brain/issues). I read every one and act on it as soon as I can.\n\n⭐ If Second Brain is useful to you, please give it a star on [GitHub](https://github.com/sduhantao-maker/codexhost-second-brain)! ⭐",
+    "zh-CN": "**有限的注意力，迅速收回。**\n\n在多个对话之间来回切换，很容易忘了每个对话在做什么、做到了哪一步；值得留下的回复也散在各处，过后找不回来。第二大脑替你记着这些。\n\n- **一个对话一条主线，由模型凝练。** 每轮回复结束后，插件调用小模型读对话，写出具体的标题、最多两个和别的对话共用的标签（项目、工作类型），并识别出已达成、正在推进和计划中的里程碑，每个用几个字写清成果；看出目标已完成或已放下时把对话标为已完成，超过 7 天没动的标为暂停。你手动改过的保持不动。\n- **里程碑和支线任务。** 主线下面是里程碑（✓ 已达成、● 当前、○ 计划），两个里程碑之间是具体的支线任务。\n- **侧栏悬停，一眼看清。** 鼠标停在侧栏的对话上，旁边的卡片先说它是什么和一个词的状态（运行中、等你处理、失败、凝练中、已完成），再说现在到了哪、接着做什么、刚达成什么、你最后问了什么；里程碑、子对话、PR 与 Issue 在卡片里原地展开。卡片底部可以直接开子对话，还能附带照片、文件或视频。\n- **总览页先列出需要你的事。** 最上面是「需要你」：上一轮失败的、等你回答的、PR 与 Issue 有新动态的、有引申问题没处理的对话；下面每个对话一行，可以只用键盘（j/k、Enter、o、/、Esc）。\n- **可选的主线胶囊。** 在设置里打开后，对话标题栏显示一行：状态、标题、正在做和进度。点开是和侧栏一样的卡片，不在那里编辑；标题、标签、里程碑和支线任务在总览页改。\n- **引申问题开成子对话。** 对话中冒出的新问题先记为引申问题，可以在侧栏悬停卡片里开成子对话（连点两次确认）；在总览页还可以留在本对话处理或忽略。\n- **用线索找对话**，比如 PR 和 issue 编号；有人评审、评论、合并、关闭或重新打开时，提出它的对话行旁出现一个小方块；这一行在侧栏里看不到时，侧栏顶部的「■ N」列出这些新动态。\n- **收藏值得留下的回复。** 在对话里选中文字点「★ 收藏」，或者让 Agent「收藏上一条回复」（需要装好 Agent 协作）。总览页的「收藏」页签集中保存，记着出处；点「跳回原文」打开对话并高亮那段话。\n\n数据只存在本机。会离开本机的只有两样：凝练时，对话内容（先遮掉密钥）发给这个对话所设模型的服务商（经你已登录的 Claude Code 调 Claude Haiku，或用 Codex；其他 Agent 的对话只在你为它们选了模型时发送），同时附上这个模型本来就会凝练的其他对话里共用最多的至多 30 个标签（同样先遮掉密钥）；PR 提醒经你已登录的 gh 读 GitHub。Agent 协作只增删它自己在 `~/.claude/settings.json` 里的一条 hook 和 `~/.codex/AGENTS.md` 里带标记的一段说明，修改前先给你看具体改动并备份（只有你能读），随时可以在总览页卸载。卸载插件前先在那里卸载 Agent 协作：卸载插件不会删掉这条 hook、这段说明和数据目录 `~/.codexhost/host-extension-data/second-brain/`（之后 hook 什么都不说、什么都不记）。\n\n有任何意见或问题，欢迎到 [GitHub Issues](https://github.com/sduhantao-maker/codexhost-second-brain/issues) 反馈，每一条我都会认真看，并尽快参考修改。\n\n⭐ 如果第二大脑对你有帮助，欢迎到 [GitHub](https://github.com/sduhantao-maker/codexhost-second-brain) 点个 Star！⭐"
   },
   "author": "sduhantao-maker",
   "categories": [
@@ -80,12 +80,12 @@
       "key": "prAlerts",
       "type": "boolean",
       "label": {
-        "en": "Alert me when someone reviews, merges or comments on a PR or issue I worked on",
-        "zh-CN": "我经手的 PR 或 issue 在 GitHub 上有人评审、合并或评论时提醒我"
+        "en": "Alert me when someone reviews, comments on, merges, closes or reopens a PR or issue I worked on",
+        "zh-CN": "我经手的 PR 或 issue 在 GitHub 上有人评审、评论、合并、关闭或重新打开时提醒我"
       },
       "description": {
-        "en": "Uses your gh login to read GitHub notifications: every minute while a Codex Desktop or codexhost window is open, every 10 minutes once they have been closed or hidden for 10 minutes. Comments and reviews by bots, CI results and your own actions do not ring. Read only: notifications are never marked as read.",
-        "zh-CN": "用你已登录的 gh 读 GitHub 通知：有 Codex Desktop 或 codexhost 的窗口开着时每分钟一次，窗口都关掉或隐藏 10 分钟后改为每 10 分钟一次。机器人的评论和评审、CI 结果以及你自己的操作不提醒。只读，不会把通知标为已读。"
+        "en": "Uses your gh login to read GitHub notifications: every minute while a Codex Desktop or codexhost window is open, every 10 minutes once they have been closed or hidden for 10 minutes. A merge, a close or a reopening counts whoever did it, a bot too, and the close a merge makes is not news of its own; comments and reviews by bots, CI results and your own actions raise no alert. Read only: notifications are never marked as read.",
+        "zh-CN": "用你已登录的 gh 读 GitHub 通知：有 Codex Desktop 或 codexhost 的窗口开着时每分钟一次，窗口都关掉或隐藏 10 分钟后改为每 10 分钟一次。合并、关闭和重新打开谁做的都算（机器人的也算），合并时顺带的关闭不另算一条；机器人的评论和评审、CI 结果以及你自己的操作不提醒。只读，不会把通知标为已读。"
       },
       "default": true
     },
@@ -97,8 +97,8 @@
         "zh-CN": "每轮回复结束后，用模型自动凝练主线（标题、标签、里程碑和状态）"
       },
       "description": {
-        "en": "A small model (Claude Haiku through your Claude Code login, or Codex) writes the title, tags and milestones from the conversation, and marks it done when its goal looks reached or dropped, or paused after 7 quiet days. What you edit by hand stays. The conversation text, with secrets such as keys and passwords masked, goes to that model's provider. Conversations of agents other than Claude Code and Codex are sent only if you choose a model for them below.",
-        "zh-CN": "用小模型（经你已登录的 Claude Code 调 Claude Haiku，或用 Codex）根据对话写出标题、标签和里程碑；看出目标已完成或已放下时把对话标为已完成，超过 7 天没动的标为暂停。你手动改过的保持不动。对话内容（密钥、密码等会先遮掉）会发给对应的模型服务商。Claude Code 和 Codex 以外的 Agent 的对话，只有在下面为它们选了模型时才会发送。"
+        "en": "A small model (Claude Haiku through your Claude Code login, or Codex) writes the title, tags and milestones from the conversation, and marks it done when its goal looks reached or dropped, or paused after 7 quiet days. What you edit by hand stays. The conversation text, with secrets such as keys and passwords masked, goes to that model's provider, with up to 30 of the most shared tags of other conversations that the same model summarizes anyway, masked the same way. Conversations of agents other than Claude Code and Codex are sent only if you choose a model for them below.",
+        "zh-CN": "用小模型（经你已登录的 Claude Code 调 Claude Haiku，或用 Codex）根据对话写出标题、标签和里程碑；看出目标已完成或已放下时把对话标为已完成，超过 7 天没动的标为暂停。你手动改过的保持不动。对话内容（密钥、密码等会先遮掉）会发给对应的模型服务商，同时附上这个模型本来就会凝练的其他对话里共用最多的至多 30 个标签（同样先遮掉）。Claude Code 和 Codex 以外的 Agent 的对话，只有在下面为它们选了模型时才会发送。"
       },
       "default": true
     },
@@ -169,6 +169,62 @@
         }
       ],
       "default": "none"
+    },
+    {
+      "key": "accent",
+      "type": "select",
+      "label": {
+        "en": "Highlight color",
+        "zh-CN": "强调色"
+      },
+      "description": {
+        "en": "The one color the hover card, the sidebar markers, the capsule, the ★ Save button and the overview use for labels, links and actions, the running state and news. Ink highlights in violet and fills the progress bars in ink.",
+        "zh-CN": "悬停卡片、侧栏标记、主线胶囊、「★ 收藏」按钮和总览页用来标出标签、链接和操作、运行中的状态和新动态的那一种颜色。墨色用紫色做强调，进度条用墨色。"
+      },
+      "options": [
+        {
+          "value": "cyan",
+          "label": {
+            "en": "Cyan",
+            "zh-CN": "青蓝"
+          }
+        },
+        {
+          "value": "blue",
+          "label": {
+            "en": "Blue",
+            "zh-CN": "蓝"
+          }
+        },
+        {
+          "value": "ink",
+          "label": {
+            "en": "Ink",
+            "zh-CN": "墨色"
+          }
+        },
+        {
+          "value": "amber",
+          "label": {
+            "en": "Amber",
+            "zh-CN": "橙棕"
+          }
+        }
+      ],
+      "default": "cyan"
+    },
+    {
+      "key": "glass",
+      "type": "boolean",
+      "label": {
+        "en": "Frosted background: cards are translucent and the overview paints no background of its own, so what is behind shows through; off: solid colors",
+        "zh-CN": "毛玻璃背景：卡片半透明，总览页不画自己的底色，看得见后面的内容；关掉后用实色"
+      },
+      "description": {
+        "en": "On: the hover card, the capsule, the ■ N list and the ★ Save button are frosted glass, and the overview takes the host's own background (and a wallpaper behind it). Off, or where the system asks for less transparency: calm solid colors.",
+        "zh-CN": "打开时，悬停卡片、主线胶囊、「■ N」的列表和「★ 收藏」按钮是毛玻璃，总览页用宿主自己的背景（以及背后的壁纸）。关掉，或系统设置了减少透明度时，用沉稳的实色。"
+      },
+      "default": true
     }
   ],
   "page": {

@@ -1,4 +1,4 @@
-/** Where the hover card and the row badge go, in viewport pixels. */
+/** Where the hover card, the news squares and the summary of news go, in viewport pixels. */
 
 export interface Box {
   left: number;
@@ -9,23 +9,16 @@ export interface Box {
   height: number;
 }
 
-export const CARD_WIDTH = 320;
+export const CARD_WIDTH = 340;
 /** Space between the sidebar and the card. */
 const GAP = 8;
 /** Space kept from the window edges. */
 const EDGE = 8;
-/** Space between the badge and the row's own buttons. */
-const BADGE_GAP = 6;
-/** Rows whose buttons cannot be found: the badge keeps this far from the row's right edge. */
-const BADGE_INSET = 10;
-/** The row's own controls sit in its right part; whatever starts left of this share is its text. */
-const RIGHT_SHARE = 0.45;
 /**
- * A row taller than this probably wraps nested rows (a tree item with its children): the badge
- * then keeps to the row's first line.
+ * A row taller than this probably wraps nested rows (a tree item with its children): the news
+ * square then keeps to the row's first line.
  */
 const LINE_MAX = 44;
-const CONTROL = "button, a[href], input, select, [role='button'], [role='menuitem'], [role='checkbox'], [role='switch']";
 
 export function boxOf(element: Element): Box {
   const rect = element.getBoundingClientRect();
@@ -128,41 +121,11 @@ export function keepInside(top: number, height: number, viewport: { height: numb
   return Math.round(Math.max(EDGE, Math.min(top, viewport.height - EDGE - height)));
 }
 
-/**
- * The left edge of the row's own controls (pin, archive, menus, a time label): visible
- * descendants that start in the row's right part. Null when there are none.
- */
-export function controlsLeft(row: Element, box: Box = boxOf(row)): number | null {
-  const view = row.ownerDocument.defaultView;
-  const threshold = box.left + box.width * RIGHT_SHARE;
-  let left = Number.POSITIVE_INFINITY;
-  for (const element of row.querySelectorAll("*")) {
-    const isSvg = element.namespaceURI === "http://www.w3.org/2000/svg";
-    // Shapes inside an icon: the icon itself counts.
-    if (isSvg && element.tagName.toLowerCase() !== "svg") continue;
-    const control = element.matches(CONTROL);
-    const leaf = element.childElementCount === 0;
-    const text = leaf ? (element.textContent?.trim() ?? "") : "";
-    // Short text only, such as a time label: a longer piece is part of the title (Codex Desktop
-    // shows the end of a long title as a separate piece while the row is not hovered).
-    if (!control && !isSvg && !(leaf && (element.tagName === "IMG" || (text && Array.from(text).length <= SHORT_TEXT)))) continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    if (rect.left < threshold || rect.width > box.width / 2) continue;
-    if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
-    if (view?.getComputedStyle(element).visibility === "hidden") continue;
-    left = Math.min(left, rect.left);
-  }
-  return Number.isFinite(left) ? left : null;
-}
-
-/** Text this short in a row's right part is a label (a time, a count), not part of the title. */
-const SHORT_TEXT = 8;
 /** An icon at the start of a row is about this size; bigger or smaller things are not it. */
 const ICON_MIN = 8;
 const ICON_MAX = 36;
 
-/** The strip left of a row's icon used for the news badge: how far back it may reach, and how narrow it may be. */
+/** The strip left of a row's icon used for the news square: how far back it may reach, and how narrow it may be. */
 const GUTTER_MAX = 40;
 const GUTTER_MIN = 10;
 const GUTTER_PAD = 4;
@@ -211,7 +174,7 @@ export function inSight(row: Element, sidebar: Element | null): Box | null {
 }
 
 /**
- * Where the news badge goes: centered in the empty strip left of the row's icon, level with the
+ * Where the news square goes: centered in the empty strip left of the row's icon, level with the
  * row's first line, so it covers neither the icon nor the title. Where that strip is too narrow,
  * on the icon's top-right corner. Null when the row is out of view: scrolled away, folded into a
  * collapsed group, hidden or not laid out.
@@ -433,23 +396,4 @@ export function summarySpot(
     find(hard) ?? { left: Math.round(Math.max(left, right - size.width)), top: Math.round(top + SUMMARY_PAD) };
   const box = { ...spot, right: spot.left + size.width, bottom: spot.top + size.height, width: size.width, height: size.height };
   return { ...spot, over: content.scrolling.some((list) => overlap(list, box)) };
-}
-
-/**
- * The badge's right edge and vertical center: just left of the row's own buttons, or near the
- * row's right end when it has none. Null when the row is not laid out or is scrolled out of view.
- */
-export function badgeSpot(row: Element, sidebar: Element | null): { x: number; y: number } | null {
-  const full = boxOf(row);
-  if (full.width <= 0 || full.height <= 0) return null;
-  const height = Math.min(full.height, LINE_MAX);
-  const box = { ...full, height, bottom: full.top + height };
-  const y = box.top + height / 2;
-  if (sidebar) {
-    const area = boxOf(sidebar);
-    if (area.height > 0 && (y < area.top || y > area.bottom)) return null;
-  }
-  const controls = controlsLeft(row, box);
-  const x = controls === null ? box.right - BADGE_INSET : controls - BADGE_GAP;
-  return { x: Math.round(x), y: Math.round(y) };
 }

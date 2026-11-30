@@ -11,6 +11,8 @@ import type { Locale } from "../../core/model.js";
 import { errorCodeOf, type FavoriteAdded, type Reveal } from "../../core/rpc.js";
 import { diagnosticsOn, hostParams, type ControllerHandle, type LiveData, type SurfaceAdapter } from "../controller.js";
 import { adoptStyles, builder } from "../dom.js";
+import { detectScheme } from "../theme.js";
+import { applyLook, tokenCss } from "../tokens.js";
 import { hoverLocale } from "../hover/strings.js";
 import { isErrorCode } from "../../core/model.js";
 import { errorDetail, strings } from "../i18n.js";
@@ -60,8 +62,8 @@ const zh: Strings = {
   full: "收藏已满，请在总览页删除不用的收藏",
   busy: "正在写入，请稍后再试",
   cause: (code, message) => strings("zh-CN").error(code, message),
-  title: "收藏这段：在「第二大脑」页面的「收藏」页签里可以找到",
-  notFound: "没在对话里找到这段原文，它可能在很早的轮次，或已被改动",
+  title: "收藏这段",
+  notFound: "没在对话里找到这段原文",
 };
 
 const en: Strings = {
@@ -73,8 +75,8 @@ const en: Strings = {
   full: "the saved passages are full; delete some in the overview",
   busy: "busy; try again in a moment",
   cause: (code, message) => strings("en").error(code, message),
-  title: "Save this passage: find it in the Favorites tab of the Second Brain page",
-  notFound: "The saved passage is not in this conversation on screen; it may be in a very early turn, or changed",
+  title: "Save this passage",
+  notFound: "The saved passage was not found in this conversation",
 };
 
 /** Why saving failed, in the page's language where the backend names the cause by its code; at most 80 characters. */
@@ -90,12 +92,17 @@ export function favoriteStrings(locale: Locale): Strings {
   return locale === "zh-CN" ? zh : en;
 }
 
-const CSS = `
+/**
+ * The ★ button and the toast, in the same tokens as the hover card and the capsule: frosted glass
+ * unless the glass is off or cannot be. `data-scheme` on `.root` follows the host page's light or
+ * dark (detectScheme); `data-accent` and `data-glass` follow the settings (applyLook).
+ */
+export const FAVORITES_CSS = `
 :host { all: initial; }
+${tokenCss(".root")}
 .fav, .toast {
   position: fixed;
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   pointer-events: auto;
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -103,26 +110,26 @@ const CSS = `
 .fav {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: #1f1f1f;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  padding: 0 9px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font: 11.5px/1 var(--sb-mono);
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-.fav:hover { background: #333; }
-.fav:focus-visible { outline: 2px solid #f5c518; outline-offset: 1px; }
-.fav .star { color: #f5c518; font-size: 12px; }
-.fav[data-state="saved"] .star, .fav[data-state="again"] .star { color: #4ade80; }
-.fav[data-state="failed"] .star { color: #f87171; }
-.fav[data-state="saving"] { cursor: progress; opacity: 0.85; }
+.fav:hover { background: var(--sb-hover); }
+.fav:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
+.fav .star { color: var(--sb-accent); font-size: 12px; }
+.fav[data-state="saved"] .star, .fav[data-state="again"] .star { color: var(--sb-ok); }
+.fav[data-state="failed"] .star { color: var(--sb-danger); }
+.fav[data-state="saving"] { color: var(--sb-muted); cursor: progress; }
 /* A failure says why on the button; a long reason is cut, and its whole text is the tooltip. */
 .fav .label { max-width: min(420px, calc(100vw - 64px)); overflow: hidden; text-overflow: ellipsis; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -131,12 +138,14 @@ const CSS = `
   transform: translateX(-50%);
   max-width: min(520px, calc(100vw - 32px));
   padding: 8px 14px;
-  border-radius: 10px;
-  background: rgba(31, 31, 31, 0.94);
-  color: #fff;
-  font-size: 12.5px;
-  line-height: 1.45;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--sb-line);
+  border-radius: 6px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font: 12.5px/1.5 var(--sb-sans);
 }
 [hidden] { display: none !important; }
 `;
@@ -267,6 +276,8 @@ class ConversationFavorites {
   /** Says how saving went, for screen readers. */
   readonly #status: HTMLElement;
   readonly #toast: HTMLElement;
+  /** Holds the button and the toast, in the page's light or dark. */
+  readonly #root: HTMLElement;
   readonly #cleanup: Array<() => void> = [];
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   #unmount: (() => void) | void = undefined;
@@ -302,7 +313,7 @@ class ConversationFavorites {
     style.zIndex = "2147483002";
     style.pointerEvents = "none";
     const shadow = this.#host.attachShadow({ mode: "open" });
-    adoptStyles(shadow, CSS);
+    adoptStyles(shadow, FAVORITES_CSS);
     this.#label = h("span", { class: "label", text: this.#t.save });
     // Named by what it says now ("Save", "Saved", "Could not save: …"); the title tells what it does.
     this.#button = h(
@@ -313,7 +324,9 @@ class ConversationFavorites {
     );
     this.#status = h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
     this.#toast = h("div", { class: "toast", attrs: { role: "status", hidden: "" } });
-    shadow.append(this.#button, this.#status, this.#toast);
+    this.#root = h("div", { class: "root" }, this.#button, this.#status, this.#toast);
+    applyLook(this.#root, undefined);
+    shadow.append(this.#root);
     // Keep the selection (and the host's toolbar) while the button is pressed.
     this.#button.addEventListener("pointerdown", (event) => {
       event.preventDefault();
@@ -462,6 +475,7 @@ class ConversationFavorites {
       this.#hideButton();
       return;
     }
+    this.#applyScheme();
     this.#button.hidden = false;
     const measured = this.#button.getBoundingClientRect();
     const size = { width: measured.width || 64, height: 28 };
@@ -481,6 +495,17 @@ class ConversationFavorites {
     style.top = `${spot.top}px`;
     style.height = `${spot.height}px`;
     this.#report({ shown: true, beside: Boolean(toolbar), toolbar: toolbar ? [toolbar.left, toolbar.top, toolbar.width, toolbar.height].map(Math.round) : null, at: [spot.left, spot.top] });
+  }
+
+  /** The page's light or dark, read when something is about to show. */
+  #applyScheme(): void {
+    let scheme: string;
+    try {
+      scheme = detectScheme(this.#doc);
+    } catch {
+      scheme = "light";
+    }
+    if (this.#root.getAttribute("data-scheme") !== scheme) this.#root.setAttribute("data-scheme", scheme);
   }
 
   #hideButton(): void {
@@ -527,6 +552,8 @@ class ConversationFavorites {
   // Showing a saved passage again
 
   #onData(data: LiveData): void {
+    // The user's highlight colour and glass, as the settings say now.
+    applyLook(this.#root, data.settings);
     const reveal = data.reveal;
     if (!reveal || this.#revealed.has(reveal.id) || reveal.threadId !== this.#controller.current()) return;
     this.#revealed.add(reveal.id);
@@ -630,6 +657,7 @@ class ConversationFavorites {
 
   #showToast(text: string): void {
     clearTimeout(this.#toastTimer);
+    this.#applyScheme();
     this.#toast.textContent = text;
     // Below the conversation's header.
     this.#toast.style.top = "64px";

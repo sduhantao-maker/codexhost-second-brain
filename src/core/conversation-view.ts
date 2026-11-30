@@ -2,10 +2,12 @@
  * Views of a conversation's mainline for the sidebar hover card, the in-conversation card and the
  * overview page. Every surface shows these; none of them assembles state by itself.
  */
+import { withoutChildWrapper } from "./child-wrapper.js";
 import { cleanTags, currentMilestone, progressOf, type Conversation, type ConversationStatus, type MilestoneState, type Spinoff, type StateV2 } from "./conversation.js";
 import type { HostView } from "./hosts.js";
 import type { Stamp, ThreadInfo, ThreadStatus } from "./model.js";
 import type { RefView } from "./refs.js";
+import { shownTags, tagCounts } from "./tags.js";
 
 export interface TaskView {
   id: string;
@@ -43,6 +45,14 @@ export interface ConversationView {
   threadId: string;
   title: string;
   tags: string[];
+  /**
+   * The tags worth showing, two at most: those other conversations share too and the title does not
+   * already say, the most shared first; tags the user set by hand always count (see
+   * docs/superpowers/specs/2026-11-30-terminal-style-design.md and core/tags.ts). `conversationView`
+   * always fills it in, for drafts too. Surfaces show these and nothing else; `tags` stays the full
+   * list, for search and for the tag editor.
+   */
+  shownTags?: string[];
   status: ConversationStatus;
   /** No mainline yet: the view is put together from the conversation's title, links and first request. */
   draft: boolean;
@@ -50,8 +60,9 @@ export interface ConversationView {
   current?: MilestoneView;
   progress: { done: number; total: number };
   now?: Stamp;
+  /** The latest request, without the extension's lines around a child conversation's problem. */
   lastPrompt?: Stamp;
-  /** What started the conversation (drafts). */
+  /** What started the conversation (drafts), as `DraftFacts` has it. */
   firstPrompt?: string;
   spinoffs: Spinoff[];
   parent?: RelatedView;
@@ -74,6 +85,7 @@ export interface ConversationView {
 /** Facts a draft is made from, gathered by the backend from codexhost and the link index. */
 export interface DraftFacts {
   title?: string;
+  /** The first request, without the extension's lines around a child's problem (`firstRequestOf`). */
   firstPrompt?: string;
   /** Last folder of the conversation's workspace. */
   workspace?: string;
@@ -159,7 +171,8 @@ export function conversationView(threadId: string, sources: ViewSources): Conver
     .map((child) => relatedView(child, sources))
     .sort((a, b) => Number(b.threadStatus === "running") - Number(a.threadStatus === "running"));
   const refs = sources.refsOf?.(threadId) ?? [];
-  const lastPrompt = own(sources.state.prompts, threadId);
+  const stored = own(sources.state.prompts, threadId);
+  const lastPrompt = stored ? { text: withoutChildWrapper(stored.text), at: stored.at } : undefined;
   const common = {
     threadId,
     threadStatus: own(sources.info, threadId)?.status ?? ("unknown" as ThreadStatus),
@@ -168,12 +181,17 @@ export function conversationView(threadId: string, sources: ViewSources): Conver
     ...(parentId ? { parent: relatedView(parentId, sources) } : {}),
     ...(lastPrompt ? { lastPrompt } : {}),
   };
+  // How many conversations share each tag: counted once for all the views made from this state.
+  const counts = tagCounts(sources.state.conversations);
   if (!conversation) {
     const facts = sources.draftOf?.(threadId) ?? { refs };
+    const title = titleOf(threadId, sources);
+    const tags = draftTags({ ...facts, refs: facts.refs.length ? facts.refs : refs });
     return {
       ...common,
-      title: titleOf(threadId, sources),
-      tags: draftTags({ ...facts, refs: facts.refs.length ? facts.refs : refs }),
+      title,
+      tags,
+      shownTags: shownTags(tags, title, counts, { draft: true }),
       status: "active",
       draft: true,
       milestones: [],
@@ -188,6 +206,7 @@ export function conversationView(threadId: string, sources: ViewSources): Conver
     ...common,
     title: conversation.title,
     tags: conversation.tags,
+    shownTags: shownTags(conversation.tags, conversation.title, counts, { handSet: conversation.pinned?.tags === true }),
     status: conversation.status,
     draft: false,
     milestones,

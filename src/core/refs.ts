@@ -3,6 +3,7 @@
  * where it showed up, what the user had asked in that turn, and whether it has news on GitHub.
  * It answers "the maintainer replied to #42 — which window was that, and what was it for?"
  */
+import { withoutChildWrapper } from "./child-wrapper.js";
 import { isRemoteHostId } from "./hosts.js";
 import { isThreadId } from "./model.js";
 import { maskSecrets } from "./redact.js";
@@ -13,6 +14,8 @@ export const REF_LIMITS = {
   refs: 2000,
   mentions: 8,
   prompt: 200,
+  /** Characters kept of a conversation's first request (`ScanRecord.firstPrompt`), cut without a mark. */
+  firstPrompt: 200,
   note: 300,
   results: 20,
 } as const;
@@ -42,7 +45,10 @@ export interface Ref {
   /** Earliest first; the first one is where the PR or issue came from. */
   mentions: Mention[];
   note?: { text: string; threadId: string; at: number };
-  /** The latest news worth a bell: a review, a merge or a new comment by someone else. */
+  /**
+   * The latest news worth a bell: a review, a merge, a close, a reopening or a new comment by
+   * someone else (`newsAfter`).
+   */
   activity?: { at: number; reason: string; unseen: boolean };
   /** The latest GitHub notification on it that has been looked into. */
   notifiedAt?: number;
@@ -62,7 +68,7 @@ export interface ScanRecord {
    * starts. Readers still take `path.basename` of it, which gives the same for both.
    */
   cwd?: string;
-  /** The first request of the conversation, for drafts. */
+  /** The first request of the conversation, for drafts; read it with `firstRequestOf`. */
   firstPrompt?: string;
   /**
    * The agent that runs it, as codexhost lists it (its `harnessId`: "claude-code", "codex", "pi",
@@ -222,7 +228,8 @@ export function noteNotified(index: RefIndex, key: string, notice: { at: number;
 
 /** Something a person or a bot did on a PR or issue, as GitHub reports it. */
 export interface GitHubEvent {
-  kind: "comment" | "review" | "merged";
+  /** `closed` and `reopened` are GitHub's ClosedEvent and ReopenedEvent of the item's timeline. */
+  kind: "comment" | "review" | "merged" | "closed" | "reopened";
   at: number;
   /** A review's verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED. */
   state?: string;
@@ -231,18 +238,41 @@ export interface GitHubEvent {
   bot: boolean;
 }
 
-const WEIGHT: Record<GitHubEvent["kind"], number> = { comment: 1, review: 2, merged: 3 };
+/**
+ * Which piece of news names the bell when several came at once: a change of state outweighs what
+ * was said (a merge, then a close, then a reopening), and a review outweighs a comment. Of the
+ * changes of state only the one that holds is news (see `newsAfter`), so a close and a reopening
+ * never meet here, nor does a merge with either.
+ */
+const WEIGHT: Record<GitHubEvent["kind"], number> = { comment: 1, review: 2, reopened: 3, closed: 4, merged: 5 };
+
+/** GitHub dates the close that a merge makes with the merge itself, give or take a moment. */
+const MERGE_CLOSES_WITHIN_MS = 60_000;
+
+const changesState = (event: GitHubEvent) => event.kind === "merged" || event.kind === "closed" || event.kind === "reopened";
 
 /**
- * The news worth a bell among `events` after `after`: the merge, or a review or a new comment by
- * a person. Bots (CodeRabbit, CI) and the user's own actions never are, and edits are not events.
- * The reason names the weightiest of them; the time is the latest.
+ * The news worth a bell among `events` after `after`: the merge, a close or a reopening, or a
+ * review or a new comment by a person. Merges, closes and reopenings are news whoever did it, a bot
+ * too; bots' comments and reviews (CodeRabbit, CI) are not, the user's own actions never are, and
+ * edits are not events. A close or a reopening is news only while it holds: one that a later close,
+ * reopening or merge (anyone's, the user's too) undid is not, so the news always agrees with the
+ * state the same lookup brings. The close a merge makes is the merge, not news of its own; an issue
+ * closed by a merged PR is closed news on that issue. The reason names the weightiest of them
+ * (`WEIGHT`); the time is the latest.
  */
 export function newsAfter(events: readonly GitHubEvent[], after: number, viewer?: string): { at: number; reason: string } | undefined {
   const me = viewer?.toLowerCase();
-  const news = events.filter(
-    (event) => event.at > after && (event.kind === "merged" || !event.bot) && (me === undefined || event.login?.toLowerCase() !== me),
-  );
+  const mergedAt = events.find((event) => event.kind === "merged")?.at;
+  // The change of state that holds now: the latest, and of two at the same time the one listed last.
+  let holds: GitHubEvent | undefined;
+  for (const event of events) if (changesState(event) && (!holds || event.at >= holds.at)) holds = event;
+  const news = events.filter((event) => {
+    if (event.at <= after || (me !== undefined && event.login?.toLowerCase() === me)) return false;
+    if (event.kind === "closed" || event.kind === "reopened")
+      return event === holds && !(event.kind === "closed" && mergedAt !== undefined && event.at >= mergedAt - MERGE_CLOSES_WITHIN_MS);
+    return event.kind === "merged" || !event.bot;
+  });
   if (!news.length) return undefined;
   const main = news.reduce((best, event) =>
     WEIGHT[event.kind] > WEIGHT[best.kind] || (WEIGHT[event.kind] === WEIGHT[best.kind] && event.at > best.at) ? event : best,
@@ -308,7 +338,7 @@ export function searchRefs(index: RefIndex, query: string, titleOf: (threadId: s
   }
   const words = text.toLowerCase().split(/\s+/u).filter(Boolean);
   const haystack = (ref: Ref) =>
-    [ref.key, ref.title, ref.note?.text, ...ref.mentions.flatMap((mention) => [mention.prompt, titleOf(mention.threadId)])]
+    [ref.key, ref.title, ref.note?.text, ...ref.mentions.flatMap((mention) => [mention.prompt && withoutChildWrapper(mention.prompt), titleOf(mention.threadId)])]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
@@ -324,6 +354,16 @@ export function pruneIndex(index: RefIndex): void {
   if (all.length <= REF_LIMITS.refs) return;
   all.sort((a, b) => Math.max(a.lastMentionAt, a.activity?.at ?? 0) - Math.max(b.lastMentionAt, b.activity?.at ?? 0));
   for (const ref of all.slice(0, all.length - REF_LIMITS.refs)) delete index.refs[ref.key];
+}
+
+/**
+ * A conversation's first request as the index keeps it, without the lines the extension wraps
+ * around a child conversation's problem (`withoutChildWrapper`). It was cut at
+ * `REF_LIMITS.firstPrompt` characters without a mark, so one that long may stop inside them.
+ */
+export function firstRequestOf(record: Pick<ScanRecord, "firstPrompt"> | undefined): string | undefined {
+  const text = record?.firstPrompt;
+  return text === undefined ? undefined : withoutChildWrapper(text, Array.from(text).length >= REF_LIMITS.firstPrompt);
 }
 
 /** The last folder of a working folder, `/Users/me/work/site/` → `site`; either kind of slash. */
@@ -543,7 +583,7 @@ export function refView(
             threadId: first.threadId,
             turn: first.turn,
             ...(title ? { title } : {}),
-            ...(first.prompt ? { prompt: first.prompt } : {}),
+            ...(first.prompt ? { prompt: withoutChildWrapper(first.prompt) } : {}),
             ...(hostId && isRemoteHostId(hostId) ? { hostId } : {}),
           },
         }

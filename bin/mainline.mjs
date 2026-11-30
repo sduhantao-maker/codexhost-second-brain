@@ -8,6 +8,101 @@ import { fileURLToPath } from "node:url";
 // src/node/external-api.ts
 import { readFile, stat } from "node:fs/promises";
 
+// src/core/child-wrapper.ts
+var TEXT = /* @__PURE__ */ Symbol("text");
+var BREAK = /* @__PURE__ */ Symbol("break");
+var WRAPPINGS = [
+  // Since 0.9: the problem, then the background, then what to do.
+  {
+    after: ["\u80CC\u666F\uFF08\u7531\u6A21\u578B\u6982\u62EC\uFF0C\u4EC5\u4F9B\u53C2\u8003\uFF09\uFF1A\u8FD9\u662F\u4ECE\u5BF9\u8BDD\u300C", TEXT, "\u300D\u5F15\u7533\u51FA\u7684\u65B0\u95EE\u9898", ["\uFF0C\u7236\u5BF9\u8BDD\u5F53\u524D\u5728\u300C", TEXT, "\u300D\u9636\u6BB5"], "\u3002", BREAK, "\u8BF7\u5728\u8FD9\u4E2A\u5B50\u5BF9\u8BDD\u91CC\u5904\u7406\u4E0A\u9762\u7684\u95EE\u9898\uFF0C\u5B8C\u6210\u540E\u7528\u4E00\u4E24\u53E5\u8BDD\u603B\u7ED3\u7ED3\u679C\u3002"],
+    starts: ["\u80CC\u666F\uFF08\u7531\u6A21\u578B\u6982\u62EC"]
+  },
+  {
+    after: [
+      'Background (summarized by a model, for reference only): this came up in the conversation "',
+      TEXT,
+      '"',
+      [', which is at the stage "', TEXT, '"'],
+      ".",
+      BREAK,
+      "Please handle the problem above in this child conversation. When it is done, sum up the result in a sentence or two."
+    ],
+    starts: ["Background (summarized by a model"]
+  },
+  // Up to 0.8: what to do, then the problem, then the parent's stage if it had one, then a last line.
+  {
+    before: ["\u8FD9\u662F\u4ECE\u5BF9\u8BDD\u300C", TEXT, "\u300D\u5F15\u7533\u51FA\u7684\u65B0\u95EE\u9898\uFF0C\u8BF7\u5728\u8FD9\u4E2A\u5B50\u5BF9\u8BDD\u91CC\u5904\u7406\uFF1A", BREAK],
+    after: [["\u80CC\u666F\uFF1A\u7236\u5BF9\u8BDD\u5F53\u524D\u5728\u300C", TEXT, "\u300D\u9636\u6BB5\u3002", BREAK], "\u5B8C\u6210\u540E\u7528\u4E00\u4E24\u53E5\u8BDD\u603B\u7ED3\u7ED3\u679C\u3002"],
+    starts: ["\u80CC\u666F\uFF1A\u7236\u5BF9\u8BDD\u5F53\u524D\u5728\u300C", "\u5B8C\u6210\u540E\u7528\u4E00\u4E24\u53E5\u8BDD"]
+  },
+  {
+    before: ['This is a new problem that came up in the conversation "', TEXT, '". Please handle it in this child conversation:', BREAK],
+    after: [['Background: the parent conversation is at the stage "', TEXT, '".', BREAK], "When it is done, sum up the result in a sentence or two."],
+    starts: ['Background: the parent conversation is at the stage "', "When it is done, sum up the result"]
+  }
+];
+var TEXT_MAX = 1e3;
+var AFTER_MAX = 3 * TEXT_MAX;
+function either(first, second) {
+  if (typeof first === "number") return first;
+  const other = second();
+  return typeof other === "number" ? other : first ?? other;
+}
+function follow(parts, text, at, end, anchored) {
+  if (!parts.length) return !anchored || at === end ? at : void 0;
+  if (at === end) return "cut";
+  const part = parts[0];
+  const rest = parts.slice(1);
+  if (typeof part === "object") return either(follow([...part, ...rest], text, at, end, anchored), () => follow(rest, text, at, end, anchored));
+  if (part === BREAK) {
+    let next = at;
+    while (next < end && /\s/u.test(text.charAt(next))) next += 1;
+    return next === at ? void 0 : follow(rest, text, next, end, anchored);
+  }
+  if (part === TEXT) {
+    let outcome;
+    for (let stop = at; stop <= Math.min(end, at + TEXT_MAX); stop += 1) {
+      if (stop > at && text.charAt(stop - 1) === "\n") break;
+      outcome = either(outcome, () => follow(rest, text, stop, end, anchored));
+      if (typeof outcome === "number") return outcome;
+    }
+    return outcome;
+  }
+  if (end - at < part.length) return part.startsWith(text.slice(at, end)) ? "cut" : void 0;
+  return text.startsWith(part, at) ? follow(rest, text, at + part.length, end, anchored) : void 0;
+}
+function linesAfter(text, wrapping, from, end, cut) {
+  const low = Math.max(from, end - AFTER_MAX);
+  const tail = text.slice(low, end);
+  let found;
+  for (const start of wrapping.starts)
+    for (let index = tail.lastIndexOf(start); index >= 0; index = index > 0 ? tail.lastIndexOf(start, index - 1) : -1) {
+      const at = low + index;
+      if (!/\s/u.test(text.charAt(at - 1)) || !text.slice(from, at).trim()) continue;
+      const outcome = follow(wrapping.after, text, at, end, true);
+      if (outcome === end || outcome === "cut" && cut) found = Math.min(found ?? at, at);
+    }
+  return found;
+}
+function withoutChildWrapper(text, cut = /…\s*$/u.test(text)) {
+  let end = text.length;
+  while (end > 0 && /\s/u.test(text.charAt(end - 1))) end -= 1;
+  if (cut && text.charAt(end - 1) === "\u2026") end -= 1;
+  for (const wrapping of WRAPPINGS) {
+    let from = 0;
+    if (wrapping.before) {
+      while (from < end && /\s/u.test(text.charAt(from))) from += 1;
+      const after = follow(wrapping.before, text, from, end, false);
+      if (typeof after !== "number") continue;
+      from = after;
+    }
+    const at = linesAfter(text, wrapping, from, end, cut);
+    if (at !== void 0) return text.slice(from, at).trim();
+    if (wrapping.before && cut && text.slice(from, end).trim()) return text.slice(from).trim();
+  }
+  return text;
+}
+
 // src/core/redact.ts
 var MASK = "***";
 var KEY = String.raw`[A-Za-z0-9_.-]{0,64}?(?:passw(?:or)?d|secret(?:[_-]?key)?|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?`;
@@ -55,6 +150,7 @@ var LIMITS = {
    */
   stateBytes: 8 * 1024 * 1024
 };
+var ACCENTS = ["cyan", "blue", "ink", "amber"];
 var DEFAULT_SETTINGS = {
   driftPolicy: "ask",
   showCapsule: false,
@@ -62,6 +158,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
 };
 var ERROR_CODES = [
   /** A request the code does not take; the message says why. */
@@ -221,13 +318,16 @@ function readSettingsValues(values) {
     prAlerts: typeof record.prAlerts === "boolean" ? record.prAlerts : true,
     autoSummarize: typeof record.autoSummarize === "boolean" ? record.autoSummarize : true,
     summarizeModel: record.summarizeModel === "claude" || record.summarizeModel === "codex" ? record.summarizeModel : "follow",
-    summarizeOthers: record.summarizeOthers === "claude" || record.summarizeOthers === "codex" ? record.summarizeOthers : "none"
+    summarizeOthers: record.summarizeOthers === "claude" || record.summarizeOthers === "codex" ? record.summarizeOthers : "none",
+    // The look only when the user chose it; missing (or an accent this version does not know) reads as cyan and glass.
+    ...ACCENTS.includes(record.accent) ? { accent: record.accent } : {},
+    ...typeof record.glass === "boolean" ? { glass: record.glass } : {}
   };
 }
 var REQUEST_SCAN = 8e3;
 var REQUEST_SCAN_SLACK = 1e3;
 function requestOf(text) {
-  return maskSecrets(cutAtSpace(withoutAttachments(text), REQUEST_SCAN));
+  return maskSecrets(cutAtSpace(withoutChildWrapper(withoutAttachments(text), false), REQUEST_SCAN));
 }
 function cutAtSpace(text, max) {
   if (text.length <= max) return text;
@@ -283,6 +383,7 @@ function normalizeStatus(status, pendingQuestions) {
   const value = status.toLowerCase();
   if (value === "running" || value === "inprogress" || value === "in_progress") return "running";
   if (value.includes("wait") || value.includes("input") || value.includes("approval")) return "waiting";
+  if (value === "failed") return "failed";
   return "idle";
 }
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -964,8 +1065,11 @@ function includeInSummaries(state, threadId) {
   else delete state.excluded;
   return true;
 }
+function isHostNotice(text) {
+  return /^\s*\[codexhost thread watch\]/u.test(text);
+}
 function recordPromptV2(state, threadId, text, ctx) {
-  if (!isThreadId(threadId)) return false;
+  if (!isThreadId(threadId) || isHostNotice(text)) return false;
   let clean;
   try {
     clean = cleanText(requestOf(text));
@@ -1014,6 +1118,62 @@ function pruneV2(state, ctx, created = /* @__PURE__ */ new Set()) {
     );
 }
 var STALE_AFTER_MS = 7 * DAY;
+
+// src/core/tags.ts
+var FACET_TAGS = 2;
+var tagKey = (tag) => tag.toLowerCase();
+var REFERENCE = [
+  /(?:^|[^a-z]|[a-z0-9/._-][a-z])#\d+(?![a-z0-9])/iu,
+  /(?:^|[^a-z0-9])(?:pr|mr|issues?|bugs?|pull[\s_-]*requests?)[\s_-]*[#!]?\s*\d+(?![a-z0-9])/iu,
+  /(?:^|[^a-z0-9])gh-\d+(?![a-z0-9])/iu,
+  /(?:^|[^a-z0-9])(?:pull|pulls|issues)\/\d+(?![a-z0-9])/iu
+];
+function notAFacet(tag) {
+  const text = tag.trim();
+  return /^#?\s*\d+$/u.test(text) || REFERENCE.some((pattern) => pattern.test(text)) || /^v?\d+(?:\.\d+)+(?:[-+.]?[a-z0-9]+)*$/iu.test(text);
+}
+var folded = (text) => text.replace(/[\s_-]+/gu, " ").trim().toLowerCase();
+var WORDY = /^[a-z0-9]$/u;
+function inTitle(tag, title) {
+  const needle = folded(tag);
+  const hay = folded(title);
+  if (!needle) return false;
+  const first = WORDY.test(needle.charAt(0));
+  const last = WORDY.test(needle.charAt(needle.length - 1));
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+    if (first && WORDY.test(hay.charAt(at - 1))) continue;
+    if (last && WORDY.test(hay.charAt(at + needle.length))) continue;
+    return true;
+  }
+  return false;
+}
+var counted = /* @__PURE__ */ new WeakMap();
+function tagCounts(conversations) {
+  const ids = Object.keys(conversations);
+  const known = counted.get(conversations);
+  if (known && known.ids.length === ids.length) {
+    let same = true;
+    for (let index = 0; same && index < ids.length; index += 1) same = ids[index] === known.ids[index] && conversations[ids[index]].tags === known.tags[index];
+    if (same) return known.counts;
+  }
+  const tags = ids.map((id) => conversations[id].tags);
+  const counts = /* @__PURE__ */ new Map();
+  for (const list of tags) for (const key of new Set(list.map(tagKey))) counts.set(key, (counts.get(key) ?? 0) + 1);
+  counted.set(conversations, { ids, tags, counts });
+  return counts;
+}
+function shownTags(tags, title, counts, options = {}) {
+  const self = options.draft ? 0 : 1;
+  const eligible = [];
+  for (const tag of tags) {
+    const others = (counts.get(tagKey(tag)) ?? 0) - self;
+    if (options.handSet || others > 0 && !notAFacet(tag) && !inTitle(tag, title)) eligible.push({ tag, others });
+  }
+  return eligible.sort((a, b) => b.others - a.others).slice(0, FACET_TAGS).map(({ tag }) => tag);
+}
+function shownTagsOf(conversation, conversations) {
+  return shownTags(conversation.tags, conversation.title, tagCounts(conversations), { handSet: conversation.pinned?.tags === true });
+}
 
 // src/core/conversation-view.ts
 var shortId = (threadId) => `#${threadId.slice(0, 8)}`;
@@ -1069,7 +1229,8 @@ function conversationView(threadId, sources) {
   const parentId = parentOf(threadId, sources);
   const children = childrenOf(threadId, sources).map((child) => relatedView(child, sources)).sort((a, b) => Number(b.threadStatus === "running") - Number(a.threadStatus === "running"));
   const refs = sources.refsOf?.(threadId) ?? [];
-  const lastPrompt = own(sources.state.prompts, threadId);
+  const stored = own(sources.state.prompts, threadId);
+  const lastPrompt = stored ? { text: withoutChildWrapper(stored.text), at: stored.at } : void 0;
   const common = {
     threadId,
     threadStatus: own(sources.info, threadId)?.status ?? "unknown",
@@ -1078,12 +1239,16 @@ function conversationView(threadId, sources) {
     ...parentId ? { parent: relatedView(parentId, sources) } : {},
     ...lastPrompt ? { lastPrompt } : {}
   };
+  const counts = tagCounts(sources.state.conversations);
   if (!conversation) {
     const facts = sources.draftOf?.(threadId) ?? { refs };
+    const title = titleOf(threadId, sources);
+    const tags = draftTags({ ...facts, refs: facts.refs.length ? facts.refs : refs });
     return {
       ...common,
-      title: titleOf(threadId, sources),
-      tags: draftTags({ ...facts, refs: facts.refs.length ? facts.refs : refs }),
+      title,
+      tags,
+      shownTags: shownTags(tags, title, counts, { draft: true }),
       status: "active",
       draft: true,
       milestones: [],
@@ -1098,6 +1263,7 @@ function conversationView(threadId, sources) {
     ...common,
     title: conversation.title,
     tags: conversation.tags,
+    shownTags: shownTags(conversation.tags, conversation.title, counts, { handSet: conversation.pinned?.tags === true }),
     status: conversation.status,
     draft: false,
     milestones,
@@ -1260,10 +1426,10 @@ var zh = {
   spinoff: (text, id) => `${text}\uFF08\u672A\u5904\u7406\uFF0C\u7F16\u53F7 ${id}\uFF09`,
   children: (line) => `\u5B50\u5BF9\u8BDD\uFF1A${line}`,
   child: (title, status) => `\u300C${title}\u300D${status}`,
-  threadStatus: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", idle: "", unknown: "" },
+  threadStatus: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", failed: "\u4E0A\u4E00\u8F6E\u5931\u8D25", idle: "", unknown: "" },
   parent: (title) => `\u6765\u81EA\u7236\u5BF9\u8BDD\uFF1A\u300C${title}\u300D`,
   rules: (cli) => `\u7EA6\u5B9A\uFF08mainline \u5373 ${cli}\uFF0C\u5168\u90E8\u547D\u4EE4\u89C1 mainline --help\uFF09\uFF1A`,
-  title: '- \u6807\u9898\u8981\u5177\u4F53\uFF1A\u505A\u4EC0\u4E48 + \u5BF9\u8C61\uFF08\u4E0D\u8981\u5199\u300C\u4FEE bug\u300D\uFF09\uFF0C\u7528 mainline title "\u2026" \u7CBE\u70BC\uFF1Bmainline tags "a,b,c" \u7EF4\u62A4 3\u20136 \u4E2A\u6807\u7B7E\uFF08\u9879\u76EE\u3001\u6A21\u5757\u3001\u7C7B\u578B\u3001\u7F16\u53F7\uFF09\u3002',
+  title: '- \u6807\u9898\u8981\u5177\u4F53\uFF1A\u505A\u4EC0\u4E48 + \u5BF9\u8C61\uFF08\u4E0D\u8981\u5199\u300C\u4FEE bug\u300D\uFF09\uFF0C\u7528 mainline title "\u2026" \u7CBE\u70BC\uFF1B\u6807\u7B7E 0\u20132 \u4E2A\uFF0C\u7528\u522B\u7684\u5BF9\u8BDD\u4E5F\u5728\u7528\u7684\u5206\u9762\uFF08\u9879\u76EE\u6216\u4ED3\u5E93\u3001\u5DE5\u4F5C\u7C7B\u578B\uFF09\uFF0C\u4E0D\u7528\u6807\u9898\u91CC\u7684\u8BCD\u3001\u7F16\u53F7\u3001\u7248\u672C\u53F7\u548C\u72B6\u6001\u8BCD\uFF1Amainline tags "a,b"\u3002',
   plan: '- \u91CC\u7A0B\u7891\u662F\u9636\u6BB5\u6027\u6210\u679C\uFF1Amainline plan "\u9636\u6BB51|\u9636\u6BB52|\u2026" \u89C4\u5212 2\u20135 \u4E2A\uFF08\u6CA1\u6709\u65F6\u5148\u89C4\u5212\uFF09\uFF0C\u8FBE\u6210\u5F53\u524D\u9636\u6BB5\u65F6 mainline reach\u3002',
   task: '- \u652F\u7EBF\u4EFB\u52A1\uFF08\u5177\u4F53\u7684\u4E00\u6B65\uFF09\u5F00\u59CB\u65F6 mainline doing "\u2026"\uFF0C\u5B8C\u6210\u65F6 mainline done\u3002',
   ask: '- \u65B0\u95EE\u9898\u82E5\u4E0D\u5C5E\u4E8E\u672C\u4E3B\u7EBF\uFF08\u4E0D\u662F\u5B83\u7684\u6B65\u9AA4\u3001\u8FFD\u95EE\u6216\u4FEE\u6B63\uFF09\uFF1A\u5148\u522B\u52A8\u624B\uFF0C\u8FD0\u884C mainline spinoff "\u4E00\u53E5\u8BDD" \u5E76\u63D0\u9192\u7528\u6237\u53EF\u4EE5\u5F00\u5B50\u5BF9\u8BDD\uFF1B\u7528\u6237\u540C\u610F mainline spawn <\u7F16\u53F7>\uFF0C\u5728\u672C\u5BF9\u8BDD\u505A mainline keep <\u7F16\u53F7>\uFF0C\u4E0D\u7BA1 mainline dismiss <\u7F16\u53F7>\u3002',
@@ -1272,7 +1438,7 @@ var zh = {
   model: "- \u6807\u9898\u3001\u6807\u7B7E\u3001\u91CC\u7A0B\u7891\u548C\u72B6\u6001\u7531\u63D2\u4EF6\u5728\u6BCF\u8F6E\u7ED3\u675F\u540E\u8C03\u7528\u6A21\u578B\u81EA\u52A8\u51DD\u7EC3\uFF0C\u4F60\u4E0D\u7528\u7EF4\u62A4\u3002",
   refs: '- \u63D0\u4EA4 GitHub PR \u6216 issue \u540E mainline link <\u94FE\u63A5> "\u7528\u9014"\uFF1B\u4E0D\u6E05\u695A\u6765\u5386\u7684\u7F16\u53F7\u6216\u4E8B\u60C5\u7528 mainline find <\u7EBF\u7D22> \u67E5\u3002',
   fav: '- \u7528\u6237\u8981\u6536\u85CF\u56DE\u590D\u65F6\uFF1Amainline fav last\uFF08\u4E0A\u4E00\u6761\u5168\u6587\uFF09\u6216 mainline fav "<\u539F\u6587>"\uFF08\u4E00\u6BB5\uFF09\u3002',
-  start: '- \u9700\u8981\u591A\u6B65\u5B8C\u6210\u7684\u5DE5\u4F5C\uFF1A\u8FD0\u884C mainline new "\u5177\u4F53\u6807\u9898" --tags "a,b,c" --plan "\u9636\u6BB51|\u9636\u6BB52|\u9636\u6BB53" \u5EFA\u7ACB\u4E3B\u7EBF\uFF08\u6709\u8349\u7A3F\u65F6\u4EE5\u8349\u7A3F\u4E3A\u8D77\u70B9\uFF09\uFF1B\u95F2\u804A\u6216\u4E00\u4E24\u53E5\u80FD\u7B54\u5B8C\u7684\u95EE\u9898\u4E0D\u5EFA\u3002',
+  start: '- \u9700\u8981\u591A\u6B65\u5B8C\u6210\u7684\u5DE5\u4F5C\uFF1A\u8FD0\u884C mainline new "\u5177\u4F53\u6807\u9898" --tags "a,b" --plan "\u9636\u6BB51|\u9636\u6BB52|\u9636\u6BB53" \u5EFA\u7ACB\u4E3B\u7EBF\uFF08\u6709\u8349\u7A3F\u65F6\u4EE5\u8349\u7A3F\u4E3A\u8D77\u70B9\uFF1B\u6807\u7B7E 0\u20132 \u4E2A\uFF0C\u7528\u522B\u7684\u5BF9\u8BDD\u4E5F\u5728\u7528\u7684\u5206\u9762\uFF0C\u5982\u9879\u76EE\u6216\u4ED3\u5E93\u3001\u5DE5\u4F5C\u7C7B\u578B\uFF09\uFF1B\u95F2\u804A\u6216\u4E00\u4E24\u53E5\u80FD\u7B54\u5B8C\u7684\u95EE\u9898\u4E0D\u5EFA\u3002',
   line: {
     none: "\u3010\u4E3B\u7EBF\u3011\u672C\u5BF9\u8BDD\u8FD8\u6CA1\u6709\u4E3B\u7EBF",
     head: (title, status) => `\u3010\u4E3B\u7EBF\u3011\u300C${title}\u300D${status ? `\uFF08${status}\uFF09` : ""}`,
@@ -1299,10 +1465,10 @@ var en = {
   spinoff: (text, id) => `${text} (open, id ${id})`,
   children: (line) => `Child conversations: ${line}`,
   child: (title, status) => `"${title}"${status ? ` ${status}` : ""}`,
-  threadStatus: { running: "running", waiting: "needs you", idle: "", unknown: "" },
+  threadStatus: { running: "running", waiting: "needs you", failed: "last turn failed", idle: "", unknown: "" },
   parent: (title) => `Parent conversation: "${title}"`,
   rules: (cli) => `Rules (mainline is ${cli}; all commands: mainline --help):`,
-  title: '- Keep the title specific, action + object (not "fix bug"): mainline title "\u2026"; keep 3\u20136 tags (project, area, kind, numbers): mainline tags "a,b,c".',
+  title: '- Keep the title specific, action + object (not "fix bug"): mainline title "\u2026". Tags: 0\u20132 facets other conversations use too (project or repository, kind of work), never words of the title, numbers, versions or state words: mainline tags "a,b".',
   plan: '- Milestones are stage results: plan 2\u20135 with mainline plan "stage 1|stage 2|\u2026" (first thing when there are none); mainline reach when the current one is reached.',
   task: '- Tasks (concrete steps): mainline doing "\u2026" when you start one, mainline done when it is finished.',
   ask: '- A new problem outside this mainline (not a step, follow-up or correction of it): do not start on it; run mainline spinoff "one line" and suggest a child conversation. If the user agrees: mainline spawn <id>; to do it here: mainline keep <id>; to drop it: mainline dismiss <id>.',
@@ -1311,7 +1477,7 @@ var en = {
   model: "- A model summarizes the title, tags, milestones and status after each turn; you do not keep them.",
   refs: '- After you open or submit a GitHub PR or issue: mainline link <url> "what it is for". For a number or thing you do not know: mainline find <clue>.',
   fav: '- To save a reply the user asks for: mainline fav last (the whole previous reply) or mainline fav "<exact text>" (a passage).',
-  start: '- A task that needs several steps: mainline new "specific title" --tags "a,b,c" --plan "stage 1|stage 2|stage 3" (start from the draft if there is one). None for small talk or one-line answers.',
+  start: '- A task that needs several steps: mainline new "specific title" --tags "a,b" --plan "stage 1|stage 2|stage 3" (start from the draft if there is one; 0\u20132 tags, facets other conversations use too, such as the project or repository and the kind of work). None for small talk or one-line answers.',
   line: {
     none: "[Mainline] No mainline yet",
     head: (title, status) => `[Mainline] "${title}"${status ? ` (${status})` : ""}`,
@@ -1354,13 +1520,13 @@ function agentContextV2(view, options) {
   if (view.draft) {
     lines.push(w.none);
     if (!options.summaries) {
-      if (view.title && !view.title.startsWith("#")) lines.push(w.draft(view.title, view.tags));
+      if (view.title && !view.title.startsWith("#")) lines.push(w.draft(view.title, view.shownTags ?? []));
       if (view.firstPrompt) lines.push(w.firstPrompt(view.firstPrompt));
     }
     if (view.parent) lines.push(w.parent(view.parent.title));
     return [...lines, ...ruleLines(view, options, w)].join("\n");
   }
-  lines.push(w.head(view.title, view.tags, w.status[view.status] ?? ""));
+  lines.push(w.head(view.title, view.shownTags ?? [], w.status[view.status] ?? ""));
   lines.push(view.milestones.length ? w.milestones(view.progress.done, view.progress.total, milestoneLine(view, w)) : w.noMilestones);
   if (view.current) {
     const tasks = view.current.tasks.slice(-TASKS_SHOWN).map((task) => {
@@ -1408,6 +1574,8 @@ var REF_LIMITS = {
   refs: 2e3,
   mentions: 8,
   prompt: 200,
+  /** Characters kept of a conversation's first request (`ScanRecord.firstPrompt`), cut without a mark. */
+  firstPrompt: 200,
   note: 300,
   results: 20
 };
@@ -1491,6 +1659,10 @@ function pruneIndex(index) {
   if (all.length <= REF_LIMITS.refs) return;
   all.sort((a, b) => Math.max(a.lastMentionAt, a.activity?.at ?? 0) - Math.max(b.lastMentionAt, b.activity?.at ?? 0));
   for (const ref of all.slice(0, all.length - REF_LIMITS.refs)) delete index.refs[ref.key];
+}
+function firstRequestOf(record) {
+  const text = record?.firstPrompt;
+  return text === void 0 ? void 0 : withoutChildWrapper(text, Array.from(text).length >= REF_LIMITS.firstPrompt);
 }
 var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isTime3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -1588,7 +1760,7 @@ function refView(index, ref, titleOf2, hostOf = (threadId) => index.threads[thre
         threadId: first.threadId,
         turn: first.turn,
         ...title ? { title } : {},
-        ...first.prompt ? { prompt: first.prompt } : {},
+        ...first.prompt ? { prompt: withoutChildWrapper(first.prompt) } : {},
         ...hostId && isRemoteHostId(hostId) ? { hostId } : {}
       }
     } : {},
@@ -1635,9 +1807,10 @@ function fieldsOf(threadId, input, refs, facts) {
     if (favorite2.threadId === threadId) fields.push({ field: "favorite", text: [favorite2.text, favorite2.note ?? ""].join("\n") });
   if (facts?.firstPrompt) fields.push({ field: "prompt", text: facts.firstPrompt });
   const prompt = own2(sources.state.prompts, threadId);
-  if (prompt) fields.push({ field: "prompt", text: prompt.text });
+  if (prompt) fields.push({ field: "prompt", text: withoutChildWrapper(prompt.text) });
   for (const ref of refs)
-    for (const mention of ref.mentions) if (mention.threadId === threadId && mention.prompt) fields.push({ field: "prompt", text: mention.prompt });
+    for (const mention of ref.mentions)
+      if (mention.threadId === threadId && mention.prompt) fields.push({ field: "prompt", text: withoutChildWrapper(mention.prompt) });
   return fields;
 }
 var AROUND = 60;
@@ -1723,6 +1896,7 @@ function searchConversations(input) {
       threadId,
       title: view.title,
       tags: view.tags,
+      shownTags: view.shownTags ?? [],
       status: view.status,
       draft: view.draft,
       progress: view.progress,
@@ -2197,6 +2371,27 @@ async function updateIndex(paths, mutate, timeoutMs) {
 }
 
 // src/node/refs-github.ts
+var STATE_CHANGES = `timelineItems(last: 20, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+          nodes { __typename ... on ClosedEvent { createdAt actor { __typename login } } ... on ReopenedEvent { createdAt actor { __typename login } } }
+        }`;
+var NEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      ... on PullRequest {
+        title state mergedAt mergedBy { __typename login }
+        comments(last: 50) { nodes { createdAt author { __typename login } } }
+        reviews(last: 50) { nodes { submittedAt state author { __typename login } } }
+        ${STATE_CHANGES}
+      }
+      ... on Issue {
+        title state
+        comments(last: 50) { nodes { createdAt author { __typename login } } }
+        ${STATE_CHANGES}
+      }
+    }
+  }
+}`;
 async function lookUpRef(runGh, ref) {
   try {
     const raw = JSON.parse(
@@ -2255,7 +2450,7 @@ function commandPath(dataDir, platform = process.platform) {
 }
 
 // src/cli/main.ts
-var VERSION2 = true ? "0.10.6" : "dev";
+var VERSION2 = true ? "0.11.0" : "dev";
 var VALUE_FLAGS = {
   "--thread": "thread",
   "--data-dir": "dataDir",
@@ -2381,7 +2576,13 @@ var EN_ERRORS = {
 var zh2 = {
   created: (title, milestones) => `\u2713 \u4E3B\u7EBF\uFF1A\u300C${title}\u300D${milestones ? `\uFF0C${milestones} \u4E2A\u91CC\u7A0B\u7891` : ""}`,
   title: (title) => `\u2713 \u4E3B\u7EBF\u6807\u9898\uFF1A\u300C${title}\u300D`,
-  tags: (tags) => tags.length ? `\u2713 \u6807\u7B7E\uFF1A${tags.map((tag) => `#${tag}`).join(" ")}` : "\u2713 \u5DF2\u6E05\u7A7A\u6807\u7B7E",
+  tags: (shown, hidden) => {
+    if (!shown.length && !hidden.length) return "\u2713 \u5DF2\u6E05\u7A7A\u6807\u7B7E";
+    const rule = "\uFF08\u53EA\u663E\u793A\u522B\u7684\u5BF9\u8BDD\u4E5F\u5728\u7528\u3001\u6807\u9898\u91CC\u6CA1\u6709\u7684\uFF0C\u6700\u591A\u4E24\u4E2A\uFF09";
+    if (!hidden.length) return `\u2713 \u6807\u7B7E\uFF1A${shown.map((tag) => `#${tag}`).join(" ")}`;
+    if (!shown.length) return `\u2713 \u6807\u7B7E\u5DF2\u4FDD\u5B58\uFF0C\u53EA\u7528\u4E8E\u67E5\u627E\uFF1A${hidden.join("\u3001")}${rule}`;
+    return `\u2713 \u6807\u7B7E\uFF1A${shown.map((tag) => `#${tag}`).join(" ")}\uFF1B\u5176\u4F59\u53EA\u7528\u4E8E\u67E5\u627E\uFF1A${hidden.join("\u3001")}${rule}`;
+  },
   planned: (titles) => titles.length ? `\u2713 \u65B0\u589E\u91CC\u7A0B\u7891\uFF1A${titles.join(" \u2192 ")}` : "\u6CA1\u6709\u65B0\u589E\u91CC\u7A0B\u7891\uFF08\u90FD\u5DF2\u5B58\u5728\uFF09",
   reached: (title, next) => `\u2713 \u8FBE\u6210\u91CC\u7A0B\u7891\u300C${title}\u300D${next ? `\uFF0C\u4E0B\u4E00\u9636\u6BB5\u300C${next}\u300D` : "\uFF0C\u6CA1\u6709\u540E\u7EED\u9636\u6BB5\u4E86"}`,
   milestone: (what, title) => `\u2713 \u91CC\u7A0B\u7891${what}\uFF1A\u300C${title}\u300D`,
@@ -2428,7 +2629,13 @@ var zh2 = {
 var en2 = {
   created: (title, milestones) => `\u2713 Mainline: "${title}"${milestones ? `, ${milestones} milestones` : ""}`,
   title: (title) => `\u2713 Title: "${title}"`,
-  tags: (tags) => tags.length ? `\u2713 Tags: ${tags.map((tag) => `#${tag}`).join(" ")}` : "\u2713 Tags cleared",
+  tags: (shown, hidden) => {
+    if (!shown.length && !hidden.length) return "\u2713 Tags cleared";
+    const rule = " (only tags other conversations use too and the title does not say are shown, two at most)";
+    if (!hidden.length) return `\u2713 Tags: ${shown.map((tag) => `#${tag}`).join(" ")}`;
+    if (!shown.length) return `\u2713 Tags saved for search only: ${hidden.join(", ")}${rule}`;
+    return `\u2713 Tags: ${shown.map((tag) => `#${tag}`).join(" ")}; for search only: ${hidden.join(", ")}${rule}`;
+  },
   planned: (titles) => titles.length ? `\u2713 Milestones added: ${titles.join(" \u2192 ")}` : "No milestones added (they exist already)",
   reached: (title, next) => `\u2713 Reached "${title}"${next ? `; next stage "${next}"` : "; no further stages"}`,
   milestone: (what, title) => `\u2713 Milestone ${what}: "${title}"`,
@@ -2472,6 +2679,9 @@ var en2 = {
     return isErrorCode(code2) ? EN_ERRORS[code2](message) : message;
   }
 };
+function tagsLine(t, tags, shown) {
+  return t.tags([...shown], tags.filter((tag) => !shown.includes(tag)));
+}
 function errorText(locale, code2, message, summaries, deleted = false) {
   return (locale === "zh-CN" ? zh2 : en2).error(code2, message, summaries, deleted);
 }
@@ -2482,7 +2692,11 @@ var USAGE = `mainline ${VERSION2} \u2014 keep this conversation on its mainline 
   mainline new "<title>" [--tags "a,b"] [--plan "m1|m2"]
                                          Create the mainline (or refine it)
   mainline title "<title>"               Make the title more specific
-  mainline tags "a,b,c" | tags add <t\u2026> | tags remove <t\u2026>
+  mainline tags "a,b" | tags add <t\u2026> | tags remove <t\u2026>
+                                         Set the tags: 0\u20132 facets other conversations use too (project
+                                         or repository, kind of work), never words of the title,
+                                         numbers, versions or state words. Only tags another
+                                         conversation shares are shown; mainline find finds every one
   mainline plan "m1|m2"                  Add planned milestones (stage results)
   mainline reach [<milestone>]           Mark the current (or given) milestone reached
   mainline milestone add|rename|remove|focus \u2026
@@ -2564,7 +2778,7 @@ ${agentRulesV2(view, options)}`),
 }
 function draftSeed(state, index, threadId, fallback) {
   const record = index.threads[threadId];
-  const title = record?.title?.trim() || record?.firstPrompt?.trim() || fallback || `#${threadId.slice(0, 8)}`;
+  const title = record?.title?.trim() || firstRequestOf(record)?.trim() || fallback && withoutChildWrapper(fallback).trim() || `#${threadId.slice(0, 8)}`;
   return { title, tags: conversationView(threadId, offlineSources(state, index)).tags };
 }
 function startFromDraft(draft, threadId, seed, ctx) {
@@ -2587,10 +2801,11 @@ function offlineSources(state, index) {
     draftOf: (threadId) => {
       const record = index.threads[threadId];
       if (!record) return void 0;
+      const firstPrompt = firstRequestOf(record);
       return {
         refs: refsOf(threadId),
         ...record.title ? { title: record.title } : {},
-        ...record.firstPrompt ? { firstPrompt: record.firstPrompt } : {},
+        ...firstPrompt ? { firstPrompt } : {},
         ...record.cwd ? { workspace: path7.basename(record.cwd) } : {}
       };
     }
@@ -2711,11 +2926,12 @@ ${t.fullHint}`;
       const threadId = thread();
       const title = textOf(rest, "title");
       const milestones = flags.plan ? splitPlan([flags.plan]) : [];
-      const { result } = await update(
+      const { result, state: next } = await update(
         (draft, ctx) => createConversation(draft, threadId, { title, ...flags.tags !== void 0 ? { tags: flags.tags } : {}, milestones }, ctx)
       );
-      const lines = [t.created(result.title, result.milestones.length), ...result.tags.length ? [t.tags(result.tags)] : []];
-      return reply(lines.join("\n"), { ok: true, conversation: result });
+      const shown = shownTagsOf(result, next.conversations);
+      const lines = [t.created(result.title, result.milestones.length), ...result.tags.length ? [tagsLine(t, result.tags, shown)] : []];
+      return reply(lines.join("\n"), { ok: true, conversation: result, shownTags: shown });
     }
     case "title": {
       const threadId = thread();
@@ -2731,8 +2947,9 @@ ${t.fullHint}`;
         else if (mode === "remove") removeTags(draft, threadId, values, ctx);
         else setTags(draft, threadId, rest.join(","), ctx);
       });
-      const tags = next.conversations[threadId].tags;
-      return reply(t.tags(tags), { ok: true, tags });
+      const conversation = next.conversations[threadId];
+      const shown = shownTagsOf(conversation, next.conversations);
+      return reply(tagsLine(t, conversation.tags, shown), { ok: true, tags: conversation.tags, shownTags: shown });
     }
     case "plan": {
       const threadId = thread();
@@ -2884,7 +3101,8 @@ ${t.fullHint}`;
       return found.map((item) => {
         const refs = item.refs.map((key) => index.refs[key]).filter((ref) => ref !== void 0).slice(0, 4).map((ref) => t.refWord(ref.kind, ref.number, ref.state, ref.title));
         return [
-          t.found(item.title, item.tags, item.draft),
+          // The tags worth showing; a hidden tag that matched is named in the "matched" line.
+          t.found(item.title, item.shownTags ?? [], item.draft),
           t.foundWhere(item.threadId, item.progress.total ? `${item.progress.done}/${item.progress.total}` : "", item.current),
           t.foundWhy(t.field[item.match.field] ?? item.match.field, item.match.text),
           ...refs.length ? [t.foundRefs(refs.join(" \xB7 "))] : []

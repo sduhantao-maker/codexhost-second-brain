@@ -20,6 +20,7 @@ import { isRemoteHostId, shortHost } from "../core/hosts.js";
 import {
   alerts,
   emptyIndex,
+  firstRequestOf,
   folderName,
   markSeen,
   markSeenForThread,
@@ -100,8 +101,8 @@ const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/u;
 /** The open conversation of at most this many surfaces is kept. */
 const FOCUS_LIMIT = 64;
 /**
- * Unseen news sent with a snapshot, the newest first. A bell stays until the user acts on it, so
- * news can pile up: each piece not sent would lose its bell (and its place in "🔔 N") unseen.
+ * Unseen news sent with a snapshot, the newest first. A news marker stays until the user acts on it,
+ * so news can pile up: each piece not sent would lose its marker (and its place in "■ N") unseen.
  */
 const ALERTS_SHOWN = 50;
 /** A passage asked to be shown again is waited for this long by the conversation it is in. */
@@ -162,7 +163,7 @@ function parseTree(params: unknown): TreeReport {
   const nodes: TreeReport["nodes"] = {};
   for (const [id, raw] of Object.entries(params.nodes)) {
     if (!isThreadId(id) || !isRecord(raw)) continue;
-    const status = raw.status === "running" || raw.status === "waiting" || raw.status === "idle" ? raw.status : "unknown";
+    const status = raw.status === "running" || raw.status === "waiting" || raw.status === "idle" || raw.status === "failed" ? raw.status : "unknown";
     nodes[id] = {
       status,
       ...(typeof raw.title === "string" ? { title: raw.title } : {}),
@@ -387,10 +388,11 @@ export async function activate(ctx: BackendContext, options: BackendOptions = {}
         const record = own(index.threads, threadId);
         const title = threads.get(threadId)?.title ?? record?.title;
         if (!record && !title) return undefined;
+        const firstPrompt = firstRequestOf(record);
         return {
           refs: refsOf(threadId),
           ...(title ? { title } : {}),
-          ...(record?.firstPrompt ? { firstPrompt: record.firstPrompt } : {}),
+          ...(firstPrompt ? { firstPrompt } : {}),
           ...(record?.cwd ? { workspace: folderName(record.cwd) } : {}),
         };
       },

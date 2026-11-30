@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fitSnapshot } from "../src/backend/reply-size.js";
 import type { StateV2 } from "../src/core/conversation.js";
 import { conversationView } from "../src/core/conversation-view.js";
-import { DEFAULT_SETTINGS } from "../src/core/model.js";
+import { DEFAULT_SETTINGS, type ThreadInfo } from "../src/core/model.js";
+import type { RefView } from "../src/core/refs.js";
 import type { FavoriteExcerpt, FavoritesList, FavoritesListParams, SnapshotResultV2 } from "../src/core/rpc.js";
 import type { PageApi } from "../src/host/types.js";
 import { mount } from "../src/page/index.js";
@@ -22,15 +23,15 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function snapshotOf(state: StateV2, budget?: number): SnapshotResultV2 {
+function snapshotOf(state: StateV2, budget?: number, live: { info?: Record<string, ThreadInfo>; alerts?: RefView[] } = {}): SnapshotResultV2 {
   return fitSnapshot(
     {
       version: "v1",
       state,
-      info: {},
+      info: live.info ?? {},
       settings: { ...DEFAULT_SETTINGS },
       command: "/x/mainline",
-      alerts: [],
+      alerts: live.alerts ?? [],
       parents: {},
       summarizer: { running: 0, queued: 0, today: { count: 0, limit: 200, calls: { claude: { auto: 0, manual: 0, backfill: 0 }, codex: { auto: 0, manual: 0, backfill: 0 } } } },
       workspaces: {},
@@ -74,7 +75,8 @@ describe("conversations sent as outlines", () => {
     const t0 = performance.now();
     const { root, invoke } = await page((method, params) => {
       if (method === "snapshot") return snapshot;
-      if (method === "conversation") return conversationView((params as { threadId: string }).threadId, { state, info: {}, parents: {} });
+      // The backend's view says which tags are worth showing; the outline sends none.
+      if (method === "conversation") return { ...conversationView((params as { threadId: string }).threadId, { state, info: {}, parents: {} }), shownTags: ["tag-a"] };
       if (method === "favorites.list") return { items: [], titles: {}, total: 0 };
       if (method === "refs.list") return { status: { conversations: { scanned: 0, listed: 0, done: true, unreadable: 0 }, refs: 0, github: { enabled: false } }, refs: [] };
       return undefined;
@@ -89,7 +91,7 @@ describe("conversations sent as outlines", () => {
     const oldest = threadIdOf(1996);
     expect(snapshot.outline![oldest]).toEqual([2, 4]);
     const row = rowOf(root, oldest)!.querySelector<HTMLElement>(":scope > .mlp-row")!;
-    expect(row.querySelector(".mlp-row-progress")!.textContent).toBe("◆ 2/4");
+    expect(row.querySelector(".mlp-row-progress")!.textContent).toBe("2/4");
     expect(row.querySelector(".mlp-row-current")!.textContent).toBe(state.conversations[oldest]!.milestones[2]!.title);
     // Opened, it shows what the outline left out, from the backend's view.
     row.click();
@@ -97,7 +99,65 @@ describe("conversations sent as outlines", () => {
     expect(calls(invoke, "conversation")).toContainEqual({ threadId: oldest });
     await vi.waitFor(() => expect(rowOf(root, oldest)!.querySelectorAll(":scope > .mlp-detail .mlp-ms")).toHaveLength(4));
     expect(rowOf(root, oldest)!.querySelectorAll(".mlp-task")).toHaveLength(12);
-    expect(rowOf(root, oldest)!.querySelector(".mlp-detail-tags")!.textContent).toContain("tag-a");
+    expect(rowOf(root, oldest)!.querySelector(".mlp-detail-tags")!.textContent).toBe("#tag-a");
+  }, 30_000);
+});
+
+describe("Needs you and the keys at 2,000 conversations", () => {
+  it("list what needs the user, outlined conversations among them, and move the cursor without drawing the list again", async () => {
+    const state = largeState({ count: 2000, now: NOW, prompts: 300 });
+    // The newest active one has an open spin-off; 30 wait for an answer, the oldest of them sent as an outline; 5 PRs have news.
+    state.conversations[threadIdOf(8)]!.spinoffs = [{ id: "s1", text: "另一个问题", at: NOW - 1000, state: "open" }];
+    const info: Record<string, ThreadInfo> = {};
+    for (let i = 0; i < 30; i += 1) info[threadIdOf(i * 66)] = { status: "waiting" };
+    const alerts: RefView[] = Array.from({ length: 5 }, (_, i) => ({
+      key: `acme/site#${i + 1}`,
+      repo: "acme/site",
+      number: i + 1,
+      kind: "pr",
+      url: `https://github.com/acme/site/pull/${i + 1}`,
+      origin: { threadId: threadIdOf(i * 3), turn: 1 },
+      windows: 1,
+      activity: { at: NOW - i * 1000, reason: "comment", unseen: true },
+      lastMentionAt: NOW - 5000,
+    }));
+    const snapshot = snapshotOf(state, undefined, { info, alerts });
+    const outlinedWaiting = threadIdOf(29 * 66);
+    expect(snapshot.outline?.[outlinedWaiting]).toBeDefined();
+    const { root, invoke } = await page((method, params) => {
+      if (method === "snapshot") return snapshot;
+      if (method === "conversation") return conversationView((params as { threadId: string }).threadId, { state, info, parents: {} });
+      if (method === "favorites.list") return { items: [], titles: {}, total: 0 };
+      if (method === "refs.list") return { status: { conversations: { scanned: 0, listed: 0, done: true, unreadable: 0 }, refs: 5, github: { enabled: true } }, refs: alerts };
+      return undefined;
+    });
+    await flush();
+    const needs = () => [...root.querySelectorAll<HTMLElement>(".mlp-need")];
+    expect(root.querySelector(".mlp-needs h2")!.textContent).toBe("需要你 36");
+    expect(needs()).toHaveLength(8);
+    [...root.querySelectorAll<HTMLButtonElement>(".mlp-needs button")].find((button) => button.textContent === "显示全部（36）")!.click();
+    await flush();
+    expect(needs().map((row) => row.dataset.need)).toEqual([...Array<string>(30).fill("waiting"), ...Array<string>(5).fill("news"), "spinoff"]);
+
+    // The keys move the cursor over a long list without drawing it again.
+    const first = root.querySelector(".mlp-node");
+    const t0 = performance.now();
+    for (let i = 0; i < 60; i += 1) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+    console.info(`60 moves of the cursor over ${root.querySelectorAll("[data-row-key]").length} rows: ${Math.round(performance.now() - t0)} ms`);
+    expect(root.querySelector(".mlp-node")).toBe(first);
+    expect(root.querySelectorAll("[data-cursor]")).toHaveLength(1);
+    expect(root.querySelector<HTMLElement>("[data-cursor]")!.dataset.rowKey).toMatch(/^row:/u);
+
+    // An outlined conversation that waits: shown in its list, opened, with what the outline left out.
+    root.querySelector<HTMLElement>(`.mlp-need[data-need="waiting"][data-thread-id="${outlinedWaiting}"] .mlp-need-title`)!.click();
+    await flush();
+    expect(root.querySelector('[data-status-tab="done"]')!.getAttribute("aria-pressed")).toBe("true");
+    expect(calls(invoke, "conversation")).toContainEqual({ threadId: outlinedWaiting });
+    await vi.waitFor(() => expect(rowOf(root, outlinedWaiting)!.querySelectorAll(":scope > .mlp-detail .mlp-ms")).toHaveLength(4));
+    const line = rowOf(root, outlinedWaiting)!.querySelector<HTMLElement>(":scope > .mlp-row")!;
+    expect(line.dataset.state).toBe("waiting");
+    expect(line.querySelector(".mlp-row-progress")!.textContent).toBe("2/4");
+    expect(line.querySelector<HTMLElement>(".mlp-bar > i")!.style.width).toBe("50%");
   }, 30_000);
 });
 

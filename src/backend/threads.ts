@@ -1,6 +1,8 @@
 /**
  * Live facts about Threads: titles, states and delegation parents. Desktop reports its Thread
- * tree when it runs, and that wins while it is fresh. Otherwise codexhost's local API answers:
+ * tree when it runs, and that wins while it is fresh, but for a failed last turn: the tree calls
+ * that Thread idle, so the list below is asked while the tree is fresh too, and its `failed` stands
+ * until the Thread runs again. Otherwise codexhost's local API answers:
  *
  * - One list of the most recently updated Threads (`/v1/thread/list`), at most every 20 seconds
  *   and shared by everyone who asks, gives the title, agent and state of most of them.
@@ -211,10 +213,20 @@ export class ThreadInfoService {
 
   #set(threadId: string, info: ThreadInfo, source: Source): void {
     const previous = this.#facts.get(threadId);
-    // Desktop's tree knows more than a list (it tells waiting from running); while it is fresh it stays.
-    if (source === "list" && previous?.source === "desktop" && this.desktopFresh()) return;
+    // Desktop's tree knows more than a list (it tells waiting from running); while it is fresh it
+    // stays. Not about a failed last turn, which the tree calls idle: a list's "failed" counts over
+    // the tree's idle, and a list's word counts over a failure known so far (it is over, or not).
+    const failure = info.status === "failed" ? previous?.status === "idle" || previous?.status === "unknown" : previous?.status === "failed";
+    if (source === "list" && previous?.source === "desktop" && this.desktopFresh() && !failure) return;
     // A list says "running" also while the Thread waits for the user's answer: a known wait stays.
-    const status = source === "list" && info.status === "running" && previous?.status === "waiting" ? "waiting" : info.status;
+    // The tree says "idle" also after a failed turn: a known failure stays until the Thread runs again.
+    const quiet = info.status === "idle" || info.status === "unknown";
+    const status =
+      source === "list" && info.status === "running" && previous?.status === "waiting"
+        ? "waiting"
+        : source === "desktop" && quiet && previous?.status === "failed"
+          ? "failed"
+          : info.status;
     const title = info.title ?? previous?.title;
     const harnessId = info.harnessId ?? previous?.harnessId;
     const fact: Fact = {
@@ -269,10 +281,13 @@ export class ThreadInfoService {
     if (!this.api) return;
     const focused = new Set(focus);
     const ids = [...new Set([...focused, ...threadIds])];
+    if (!ids.length) return;
     const desktop = this.desktopFresh();
     const open = ids.filter((threadId) => !(desktop && this.#facts.get(threadId)?.source === "desktop"));
-    if (!open.length) return;
+    // Listed also while Desktop's tree answers for all of them: only the list tells a failed last
+    // turn, which the tree calls idle. It is one request at most every LIST_EVERY_MS, shared.
     await this.#list();
+    if (!open.length) return;
     const due = open.filter((threadId) => this.#readDue(threadId, focused.has(threadId)));
     await Promise.all(due.map((threadId) => this.#enqueue(threadId)));
   }

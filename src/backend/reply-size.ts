@@ -4,10 +4,12 @@
  * is saved: the snapshot sends an outline of the conversations that do not fit in full, lists come
  * in pages or newest first up to the limit, and anything else over it is refused with TOO_LARGE.
  */
+import { withoutChildWrapper } from "../core/child-wrapper.js";
 import { currentMilestone, progressOf, type Conversation, type StateV2 } from "../core/conversation.js";
 import type { ConversationView } from "../core/conversation-view.js";
 import { MainlineError, type Stamp } from "../core/model.js";
 import type { SnapshotResultV2 } from "../core/rpc.js";
+import { tagCounts, tagKey } from "../core/tags.js";
 
 /** The most any answer may take, as JSON in UTF-8, with room to spare under codexhost's 2 MiB. */
 export const REPLY_LIMIT_BYTES = 1.5 * 1024 * 1024;
@@ -43,21 +45,33 @@ export function fitting<T>(items: readonly T[], base: number, size: (item: T) =>
 }
 
 /** A conversation as an outline: what reading the state (normalizeStateV2) fills in is left out. */
-export type Outline = Pick<Conversation, "title" | "status" | "updatedAt" | "parentId" | "relatedTo"> & { milestones?: Array<{ id: string; title: string; state: "current" }> };
+export type Outline = Pick<Conversation, "title" | "status" | "updatedAt" | "parentId" | "relatedTo"> & {
+  milestones?: Array<{ id: string; title: string; state: "current" }>;
+  tags?: string[];
+  pinned?: { tags: true };
+};
 
 /**
- * A conversation as the overview's list needs it: its title, status, last change, links, and its
- * current milestone without tasks; nothing a reader of the state fills in (tags, spin-offs, tasks
- * and the first date come back empty). Its progress goes in the snapshot's `outline`; the page
- * reads the rest with `conversation` when it opens the row.
+ * A conversation as the overview's list needs it: its title, status, last change, links, its
+ * current milestone without tasks, and the tags that can show anywhere: those another
+ * conversation has too, or all of them when the user set them by hand (`pinned.tags` says so).
+ * Views made from the snapshot then show the same tags as the backend's, its own and every other
+ * conversation's: a tag no other conversation has is shown nowhere and counts for no other.
+ * Nothing else a reader of the state fills in is sent (spin-offs, tasks and the first date come
+ * back empty). Its progress goes in the snapshot's `outline`; the page reads the rest with
+ * `conversation` when it opens the row. `counts` are of the whole state (`tagCounts`).
  */
-export function outlineOf(conversation: Conversation): Outline {
+export function outlineOf(conversation: Conversation, counts: ReadonlyMap<string, number>): Outline {
   const current = currentMilestone(conversation);
+  const handSet = conversation.pinned?.tags === true;
+  const tags = handSet ? conversation.tags : conversation.tags.filter((tag) => (counts.get(tagKey(tag)) ?? 0) > 1);
   return {
     title: conversation.title,
     status: conversation.status,
     updatedAt: conversation.updatedAt,
     ...(current ? { milestones: [{ id: current.id, title: current.title, state: "current" as const }] } : {}),
+    ...(tags.length ? { tags } : {}),
+    ...(handSet ? { pinned: { tags: true as const } } : {}),
     ...(conversation.parentId ? { parentId: conversation.parentId } : {}),
     ...(conversation.relatedTo ? { relatedTo: conversation.relatedTo } : {}),
   };
@@ -68,9 +82,15 @@ const progressTuple = (conversation: Conversation): [number, number] => {
   return [done, total];
 };
 
+/**
+ * A last request cut short for the snapshot. The extension's lines around a child conversation's
+ * problem go first, as every view takes them off: cut inside their first words, a view could not.
+ */
 const cutStamp = (stamp: Stamp): Stamp => {
-  const chars = Array.from(stamp.text);
-  return chars.length > PROMPT_CUT ? { text: `${chars.slice(0, PROMPT_CUT - 1).join("")}…`, at: stamp.at } : stamp;
+  const text = withoutChildWrapper(stamp.text);
+  const chars = Array.from(text);
+  if (chars.length > PROMPT_CUT) return { text: `${chars.slice(0, PROMPT_CUT - 1).join("")}…`, at: stamp.at };
+  return text === stamp.text ? stamp : { text, at: stamp.at };
 };
 
 /** Everything a snapshot holds, before it is fitted. */
@@ -92,6 +112,8 @@ function leastNeededFirst(records: readonly Conversation[]): Conversation[] {
 export function fitSnapshot(parts: SnapshotParts, budget = SNAPSHOT_TARGET_BYTES): SnapshotResultV2 {
   const { state } = parts;
   const records = Object.values(state.conversations);
+  // Which tags an outline keeps: those of more than one conversation (see outlineOf).
+  const counts = tagCounts(state.conversations);
   const keySize = (threadId: string) => byteSize(threadId) + 2;
   const base = byteSize({ ...parts, state: { ...state, conversations: {}, prompts: {} } });
   const full = new Map(records.map((conversation) => [conversation.threadId, keySize(conversation.threadId) + byteSize(conversation)]));
@@ -108,10 +130,10 @@ export function fitSnapshot(parts: SnapshotParts, budget = SNAPSHOT_TARGET_BYTES
   for (const conversation of leastNeededFirst(records)) {
     if (total <= budget) break;
     const id = conversation.threadId;
-    total += keySize(id) + byteSize(outlineOf(conversation)) + keySize(id) + byteSize(progressTuple(conversation)) - full.get(id)!;
+    total += keySize(id) + byteSize(outlineOf(conversation, counts)) + keySize(id) + byteSize(progressTuple(conversation)) - full.get(id)!;
     outlined.add(id);
   }
-  let text = build(parts, outlined, true, new Set());
+  let text = build(parts, counts, outlined, true, new Set());
   if (Buffer.byteLength(text) <= budget) return JSON.parse(text) as SnapshotResultV2;
   // Still too much: everything as an outline, requests cut, and the oldest entries left out, more each round.
   const all = new Set(records.map((conversation) => conversation.threadId));
@@ -123,7 +145,7 @@ export function fitSnapshot(parts: SnapshotParts, budget = SNAPSHOT_TARGET_BYTES
       .map(([threadId]) => threadId),
     ...leastNeededFirst(records).map((conversation) => conversation.threadId),
   ];
-  const leaving = (count: number) => build(parts, all, true, new Set(order.slice(0, count)), count > 0 && count >= order.length);
+  const leaving = (count: number) => build(parts, counts, all, true, new Set(order.slice(0, count)), count > 0 && count >= order.length);
   text = leaving(0);
   if (Buffer.byteLength(text) <= budget) return JSON.parse(text) as SnapshotResultV2;
   // Twice as many each round until it fits, then halving back to the fewest that fit.
@@ -149,8 +171,11 @@ export function fitSnapshot(parts: SnapshotParts, budget = SNAPSHOT_TARGET_BYTES
   return JSON.parse(text) as SnapshotResultV2;
 }
 
-/** The snapshot as JSON text: `outlined` as outlines, last requests `cut`, `dropped` left out (and with `bare`, every id no kept entry needs). */
-function build(parts: SnapshotParts, outlined: ReadonlySet<string>, cut: boolean, dropped: ReadonlySet<string>, bare = false): string {
+/**
+ * The snapshot as JSON text: `outlined` as outlines (keeping the tags `counts` say are shared),
+ * last requests `cut`, `dropped` left out (and with `bare`, every id no kept entry needs).
+ */
+function build(parts: SnapshotParts, counts: ReadonlyMap<string, number>, outlined: ReadonlySet<string>, cut: boolean, dropped: ReadonlySet<string>, bare = false): string {
   const { state } = parts;
   const conversations: Record<string, Conversation | Outline> = {};
   const outline: Record<string, [number, number]> = {};
@@ -158,7 +183,7 @@ function build(parts: SnapshotParts, outlined: ReadonlySet<string>, cut: boolean
     const id = conversation.threadId;
     if (dropped.has(id)) continue;
     if (outlined.has(id)) {
-      conversations[id] = outlineOf(conversation);
+      conversations[id] = outlineOf(conversation, counts);
       outline[id] = progressTuple(conversation);
     } else conversations[id] = conversation;
   }

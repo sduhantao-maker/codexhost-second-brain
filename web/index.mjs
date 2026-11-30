@@ -1,3 +1,7 @@
+// src/core/child-wrapper.ts
+var TEXT_MAX = 1e3;
+var AFTER_MAX = 3 * TEXT_MAX;
+
 // src/core/redact.ts
 var MASK = "***";
 var KEY = String.raw`[A-Za-z0-9_.-]{0,64}?(?:passw(?:or)?d|secret(?:[_-]?key)?|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?`;
@@ -46,6 +50,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
 };
 var ERROR_CODES = [
   /** A request the code does not take; the message says why. */
@@ -129,6 +134,7 @@ function errorCodeOf(error) {
   const message = error instanceof Error ? error.message : String(error);
   return /^\[([A-Z_]+)\]/u.exec(message)?.[1];
 }
+var SUMMARIZING_LISTED = 8;
 
 // src/ui/dom.ts
 function builder(doc) {
@@ -146,37 +152,6 @@ function builder(doc) {
         node.append(typeof child === "string" ? doc.createTextNode(child) : child);
     return node;
   };
-}
-var SVG = "http://www.w3.org/2000/svg";
-var ICONS = {
-  chevron: ["M3 4.5 6 7.5 9 4.5"],
-  pencil: ["M8.6 2.4l3 3L5 12H2v-3z", "M7.4 3.6l3 3"],
-  check: ["M2.8 7.4 5.6 10.2 11.2 3.8"],
-  close: ["M3.5 3.5l7 7", "M10.5 3.5l-7 7"],
-  open: ["M5.5 3H3v8h8V8.5", "M8 2h4v4", "M12 2 6.5 7.5"],
-  list: ["M5 3.5h7", "M5 7h7", "M5 10.5h7", "M2.2 3.5h.6", "M2.2 7h.6", "M2.2 10.5h.6"],
-  diamond: ["M7 2.5 11.5 7 7 11.5 2.5 7z"],
-  plus: ["M7 3v8", "M3 7h8"],
-  bell: ["M7 1.9a3.3 3.3 0 0 0-3.3 3.3v2.4L2.4 9.7h9.2L10.3 7.6V5.2A3.3 3.3 0 0 0 7 1.9z", "M5.7 11.4a1.4 1.4 0 0 0 2.6 0"],
-  search: ["M6.2 10.4a4.2 4.2 0 1 0 0-8.4 4.2 4.2 0 0 0 0 8.4z", "M9.3 9.3l3.1 3.1"]
-};
-function icon(doc, name, className) {
-  const svg = doc.createElementNS(SVG, "svg");
-  const size = name === "chevron" ? "12" : "14";
-  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  if (className) svg.setAttribute("class", className);
-  for (const d of ICONS[name]) {
-    const path = doc.createElementNS(SVG, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
-  return svg;
 }
 function adoptStyles(root, css2) {
   const view = root.ownerDocument.defaultView;
@@ -237,6 +212,600 @@ function formatSize(bytes) {
   if (bytes < MB) return `${Math.max(1, Math.round(bytes / KB))} KB`;
   if (bytes < GB) return `${fixed(bytes / MB, bytes < 10 * MB ? 1 : 0)} MB`;
   return `${fixed(bytes / GB, 1)} GB`;
+}
+
+// src/ui/hover/card.ts
+var MILESTONES_SHOWN = 8;
+var DONE_TASKS_SHOWN = 3;
+var CHILDREN_SHOWN = 6;
+var REFS_SHOWN = 3;
+var NEWS_SHOWN = 2;
+var TAGS_SHOWN = 2;
+var TAGS_MIN_WIDTH = 42;
+var COMPOSE_IDLE = { open: false, text: "", files: [], armed: null, busy: false };
+var shortId = (threadId) => `#${threadId.slice(0, 8)}`;
+function cardState(view, summarizing = false) {
+  if (view.threadStatus === "failed") return "failed";
+  if (view.threadStatus === "waiting") return "waiting";
+  if (view.threadStatus === "running") return "running";
+  if (summarizing) return "summarizing";
+  if (!view.draft && view.status === "done") return "done";
+  if (!view.draft && view.status === "paused") return "paused";
+  return "idle";
+}
+var STATE_GLYPH = { failed: "\u2717", waiting: "\u25D0", done: "\u2713", paused: "\u2016", idle: "\u25CB", error: "\u2715" };
+var LIVE_GLYPH = { running: "\u25CF", waiting: "\u25D0", failed: "\u2717", idle: "\u25CB", unknown: "\u25CB" };
+function cardNodes(content, ctx) {
+  const { h, t } = ctx;
+  if (content.kind === "loading") return skeleton(ctx);
+  if (content.kind === "error")
+    return [
+      h("div", { class: "head" }, h("div", { class: "meta" }, stateNode("error", ctx))),
+      h("div", { class: "note error", title: content.cause, attrs: { role: "alert" }, text: content.message || t.unknownError })
+    ];
+  const view = content.view;
+  return [
+    head(view, ctx),
+    rail(view, ctx),
+    glance(view, ctx),
+    band(view, ctx),
+    spinoffs(view, ctx),
+    disclosure(view, ctx),
+    section(view, ctx),
+    compose(ctx),
+    footer(view, ctx)
+  ].filter((node) => node !== null);
+}
+function skeleton(ctx) {
+  const { h, t } = ctx;
+  const bone = (width) => {
+    const node = h("span", { class: "bone" });
+    node.style.width = `${width}%`;
+    return node;
+  };
+  const row = (width) => [h("dt", null, bone(100)), h("dd", null, bone(width))];
+  return [
+    h("div", { class: "head skeleton", attrs: { "aria-hidden": "true" } }, h("div", { class: "title" }, bone(64)), h("div", { class: "meta" }, bone(40))),
+    h("div", { class: "rail", attrs: { "aria-hidden": "true" } }),
+    h("dl", { class: "glance skeleton", attrs: { "aria-hidden": "true" } }, ...[52, 38, 46, 72].flatMap(row)),
+    h("div", { class: "more-row skeleton", attrs: { "aria-hidden": "true" } }, bone(68)),
+    h("div", { class: "foot skeleton", attrs: { "aria-hidden": "true" } }, bone(36)),
+    h("div", { class: "sr-only", text: t.loading })
+  ];
+}
+function stateNode(state, ctx) {
+  const { h, t } = ctx;
+  const mark = state === "running" || state === "summarizing" ? h("span", { class: "dots", attrs: { "aria-hidden": "true" } }, ...Array.from({ length: 9 }, (_, index) => h("i", { attrs: { "data-i": String(index) } }))) : h("span", { class: "g", text: STATE_GLYPH[state], attrs: { "aria-hidden": "true" } });
+  return h("span", { class: "state", attrs: { "data-state": state } }, mark, h("span", { class: "word", text: t.state[state] }));
+}
+var sep = (ctx) => ctx.h("span", { class: "sep", text: "\xB7", attrs: { "aria-hidden": "true" } });
+function head(view, ctx) {
+  const { h, t, now } = ctx;
+  const meta = [stateNode(cardState(view, ctx.summarizing), ctx)];
+  const { done, total } = view.progress;
+  if (total > 0) meta.push(sep(ctx), h("span", { class: "progress", text: `${done}/${total}`, title: t.progress(done, total) }));
+  if (view.draft) meta.push(sep(ctx), h("span", { class: "draft", text: t.draft }));
+  const at = view.updatedAt ?? (view.draft ? view.lastPrompt?.at : void 0);
+  if (at) meta.push(sep(ctx), h("span", { class: "when", text: t.time(at, now), title: t.date(at) }));
+  return h(
+    "div",
+    { class: "head" },
+    // Two lines at most; a longer title opens in full in place (fitCard), never in a tooltip over the card.
+    h("div", { class: "title" }, clipped(ctx, "title", t.titleLabel, [h("span", { class: "title-text", text: view.title })])),
+    h("div", { class: "meta" }, ...meta),
+    view.host ? h("div", { class: "host", attrs: { "data-state": view.host.state } }, h("span", { class: "host-text", text: t.host(view.host.name, view.host.state) })) : null
+  );
+}
+function rail(view, ctx) {
+  const { done, total } = view.progress;
+  if (!(total > 0)) return null;
+  const fill = ctx.h("b");
+  fill.style.width = `${Math.round(Math.min(done, total) / total * 100)}%`;
+  return ctx.h("div", { class: "rail", attrs: { "aria-hidden": "true" } }, fill);
+}
+function lastReached(milestones) {
+  const done = milestones.filter((milestone) => milestone.state === "done");
+  return done.reduce((best, item) => !best || (item.doneAt ?? 0) >= (best.doneAt ?? 0) ? item : best, void 0);
+}
+function clipped(ctx, line, label, content) {
+  const { h, t } = ctx;
+  const text = h("span", { class: "clip-text", attrs: { "data-clamp": line, "data-label": label } }, ...content);
+  if (!ctx.opened?.has(line)) return text;
+  text.classList.add("open");
+  return h(
+    "button",
+    {
+      class: "clip",
+      attrs: { type: "button", "aria-expanded": "true", "data-clip": line, "aria-label": t.clipName(label, text.textContent ?? "", true) },
+      on: { click: () => ctx.actions.clip(line) }
+    },
+    text
+  );
+}
+function glance(view, ctx) {
+  const { h, t, now } = ctx;
+  const rows = [];
+  const asked = view.lastPrompt?.text.trim();
+  if (view.draft) {
+    const first = view.firstPrompt?.trim();
+    if (first) rows.push(["origin", t.origin, [clipped(ctx, "origin", t.origin, [first])]]);
+    if (asked && asked !== first) rows.push(["asked", t.asked, [clipped(ctx, "asked", t.asked, [asked])]]);
+  } else {
+    const current = view.current ?? view.milestones.find((milestone) => milestone.state === "current");
+    const doing = view.now?.text.trim();
+    if (current) rows.push(["now", t.now, [clipped(ctx, "now", t.now, [h("b", { class: "now-title", text: current.title }), doing ? h("span", { class: "now-task", text: doing }) : null])]]);
+    else if (doing) rows.push(["now", t.now, [clipped(ctx, "now", t.now, [h("b", { class: "now-title", text: doing })])]]);
+    const next = view.milestones.find((milestone) => milestone.state === "planned");
+    if (next) rows.push(["next", t.next, [clipped(ctx, "next", t.next, [next.title])]]);
+    const last = lastReached(view.milestones);
+    if (last)
+      rows.push(["last", t.last, [clipped(ctx, "last", t.last, [last.title, last.doneAt ? h("span", { class: "t", text: t.ago(last.doneAt, now), title: t.date(last.doneAt) }) : null])]]);
+    if (asked) rows.push(["asked", t.asked, [clipped(ctx, "asked", t.asked, [asked])]]);
+  }
+  if (view.parent) rows.push(["parent", t.from, relation(view.parent, "parent", t.from, ctx)]);
+  if (view.related) rows.push(["related", t.related, relation(view.related, "related", t.related, ctx)]);
+  if (!rows.length) return null;
+  return h(
+    "dl",
+    { class: "glance" },
+    ...rows.flatMap(([role, label, value]) => [h("dt", { text: label, attrs: { "data-role": role } }), h("dd", { attrs: { "data-role": role } }, ...value)])
+  );
+}
+function relation(other, role, label, ctx) {
+  const { h, t } = ctx;
+  const open = ctx.opened?.has(role) === true;
+  const title = h("span", { class: `rel-title clip-text${open ? " open" : ""}`, text: other.title, attrs: open ? { "data-label": label } : { "data-clamp": role, "data-label": label } });
+  return [
+    h(
+      "button",
+      {
+        class: "rel",
+        attrs: { type: "button", "data-role": role, "data-thread": other.threadId, "aria-label": t.open(other.title) },
+        on: { click: () => ctx.actions.open(other.threadId, other.hostId) }
+      },
+      // The glyph's word on hover: a state is never told by colour alone.
+      h("span", { class: "g", text: LIVE_GLYPH[other.threadStatus], title: t.live[other.threadStatus], attrs: { "data-status": other.threadStatus, "aria-hidden": "true" } }),
+      title
+    ),
+    open ? clipMore(ctx, role, label, other.title, true) : null
+  ];
+}
+function clipMore(ctx, line, label, text, open) {
+  const { h, t } = ctx;
+  return h("button", {
+    class: "clip-more",
+    text: open ? "\u25B4" : "\u2026",
+    attrs: { type: "button", "aria-expanded": String(open), "data-clip": line, "aria-label": t.clipName(label, text, open) },
+    on: { click: () => ctx.actions.clip(line) }
+  });
+}
+function fitCard(card, ctx) {
+  const { h, t } = ctx;
+  for (const text of [...card.querySelectorAll("[data-clamp]")]) {
+    if (!(text.clientHeight > 0) || text.scrollHeight <= text.clientHeight + 1) continue;
+    const line = text.dataset.clamp;
+    const label = text.dataset.label ?? "";
+    text.removeAttribute("data-clamp");
+    if (text.classList.contains("rel-title")) {
+      text.closest("button.rel")?.after(clipMore(ctx, line, label, text.textContent ?? "", false));
+      continue;
+    }
+    const button = h("button", {
+      class: "clip",
+      attrs: { type: "button", "aria-expanded": "false", "data-clip": line, "aria-label": t.clipName(label, text.textContent ?? "", false) },
+      on: { click: () => ctx.actions.clip(line) }
+    });
+    text.replaceWith(button);
+    button.append(text);
+  }
+  const tags = card.querySelector(".foot .tags");
+  const foot = tags?.parentElement;
+  if (!tags || !foot || !(foot.clientWidth > 0)) return;
+  tags.hidden = false;
+  tags.removeAttribute("title");
+  if (tags.clientWidth < TAGS_MIN_WIDTH) tags.hidden = true;
+  else if (tags.scrollWidth > tags.clientWidth + 1) tags.title = tags.dataset.full ?? tags.textContent ?? "";
+}
+function band(view, ctx) {
+  const { h, t } = ctx;
+  const fresh = (ctx.news ?? view.refs).filter((ref) => ref.activity?.unseen).sort((a, b) => (b.activity?.at ?? 0) - (a.activity?.at ?? 0));
+  if (!fresh.length) return null;
+  const shown = ctx.expanded.has("news") ? fresh : fresh.slice(0, NEWS_SHOWN);
+  const rest = fresh.length - shown.length;
+  return h(
+    "div",
+    { class: "news", attrs: { "data-section": "news", role: "group", "aria-label": t.news } },
+    ...shown.map((ref) => newsRow(ref, view, ctx)),
+    rest > 0 ? h("button", {
+      class: "more news-more",
+      text: `+${rest}`,
+      title: t.moreNews(rest),
+      attrs: { type: "button", "data-expand": "news", "aria-label": t.moreNews(rest) },
+      on: { click: () => ctx.actions.expand("news") }
+    }) : null
+  );
+}
+function newsRow(ref, view, ctx) {
+  const { h, t, now } = ctx;
+  const activity = ref.activity;
+  const origin = ref.origin;
+  const elsewhere = origin && origin.threadId !== view.threadId ? origin : void 0;
+  const href = /^https:\/\//iu.test(ref.url) ? ref.url : void 0;
+  const about = [`${t.kind[ref.kind] ?? ref.kind} #${ref.number}${ref.title ? ` ${ref.title}` : ""}`, ref.repo, ...elsewhere ? [t.fromConversation(elsewhere.title ?? shortId(elsewhere.threadId), elsewhere.turn)] : []].join("\n");
+  return h(
+    "div",
+    { class: "news-row", title: about, attrs: { "data-ref": ref.key } },
+    h("span", { class: "pix", attrs: { "aria-hidden": "true" } }),
+    h("a", {
+      class: "news-ref",
+      text: `#${ref.number}`,
+      title: href ?? ref.url,
+      attrs: {
+        href,
+        target: href ? "_blank" : void 0,
+        rel: "noopener noreferrer",
+        "data-ref": ref.key,
+        "aria-label": `${t.kind[ref.kind] ?? ref.kind} #${ref.number}${ref.title ? ` ${ref.title}` : ""}`
+      },
+      on: {
+        click: () => {
+          ctx.actions.seen(ref.key);
+          ctx.actions.followed();
+        }
+      }
+    }),
+    h("span", { class: "news-what", text: t.reason(activity.reason) }),
+    h("span", { class: "news-age", text: t.ago(activity.at, now), title: t.date(activity.at) }),
+    elsewhere && ctx.actions.openFrom ? h("button", { class: "btn small", text: t.openConversation, attrs: { type: "button", "data-open-from": elsewhere.threadId }, on: { click: () => ctx.actions.openFrom(ref) } }) : null,
+    h("button", { class: "btn small seen", text: t.seen, attrs: { type: "button" }, on: { click: () => ctx.actions.seen(ref.key) } })
+  );
+}
+function spinoffs(view, ctx) {
+  const { h, t } = ctx;
+  const open = view.spinoffs.filter((spinoff) => spinoff.state === "open");
+  if (!open.length) return null;
+  return h(
+    "div",
+    { class: "spinoffs", attrs: { "data-section": "spinoffs" } },
+    ...open.map(
+      (spinoff) => h(
+        "div",
+        { class: "spinoff", attrs: { "data-spinoff": spinoff.id } },
+        h(
+          "div",
+          { class: "spinoff-line" },
+          h("span", { class: "g", text: "\u21B3", attrs: { "aria-hidden": "true" } }),
+          h("span", { class: "spinoff-label", text: t.spinoffs }),
+          h("span", { class: "spinoff-text", text: spinoff.text })
+        ),
+        h(
+          "div",
+          { class: "spinoff-actions" },
+          spawnButton(ctx, spinoff.id, () => ({ spinoffId: spinoff.id, text: spinoff.text })),
+          h("button", { class: "btn small keep", text: t.keepHere, attrs: { type: "button", disabled: ctx.compose.busy ? "" : void 0 }, on: { click: () => ctx.actions.keep(spinoff.id) } }),
+          dismissButton(ctx, spinoff.id)
+        )
+      )
+    )
+  );
+}
+function spawnButton(ctx, key, target) {
+  const { h, t } = ctx;
+  const { armed, busy } = ctx.compose;
+  const mine = armed === key;
+  const uploading = ctx.compose.uploading;
+  return h("button", {
+    class: `btn small spawn${mine ? " armed" : ""}`,
+    text: mine && busy ? uploading !== void 0 ? t.uploading(uploading) : t.spawning : mine ? t.confirm : t.spawnChild,
+    attrs: { type: "button", "data-spawn": key, "data-confirm": mine && !busy ? "" : void 0, disabled: busy ? "" : void 0 },
+    on: {
+      click: () => {
+        const what = target();
+        if (what) ctx.actions.spawn(what, key);
+      }
+    }
+  });
+}
+function dismissButton(ctx, spinoffId) {
+  const { h, t } = ctx;
+  const mine = ctx.compose.armed === `dismiss:${spinoffId}`;
+  return h("button", {
+    class: `btn small dismiss${mine ? " armed" : ""}`,
+    text: mine ? t.confirm : t.dismiss,
+    attrs: { type: "button", "data-dismiss": spinoffId, "data-confirm": mine ? "" : void 0, disabled: ctx.compose.busy ? "" : void 0 },
+    on: { click: () => ctx.actions.dismiss(spinoffId) }
+  });
+}
+var unseen = (ref) => ref.activity?.unseen === true;
+function disclosure(view, ctx) {
+  const { h, t } = ctx;
+  const items = [];
+  if (view.milestones.length || !view.draft && view.now) items.push(["milestones", t.milestones, view.progress.total > 0 ? `${view.progress.done}/${view.progress.total}` : "", false]);
+  if (view.children.length) items.push(["children", t.childrenShort, String(view.children.length), false]);
+  if (view.refs.length) items.push(["refs", t.refsShort, String(view.refs.length), view.refs.some(unseen)]);
+  if (!items.length) return null;
+  return h(
+    "div",
+    { class: "more-row" },
+    ...items.map(([section2, label, count, news]) => {
+      const open = ctx.open === section2;
+      return h(
+        "button",
+        {
+          class: "disclose",
+          attrs: { type: "button", "data-disclose": section2, "aria-expanded": String(open), "aria-controls": `sb-${section2}`, "data-news": news ? "" : void 0 },
+          on: { click: () => ctx.actions.disclose(section2) }
+        },
+        h("span", { class: "g", text: open ? "\u25BE" : "\u25B8", attrs: { "aria-hidden": "true" } }),
+        news ? h("span", { class: "pix", attrs: { "aria-hidden": "true" } }) : null,
+        h("span", { class: "label", text: label }),
+        count ? h("b", { class: "count", text: count }) : null,
+        news ? h("span", { class: "sr-only", text: t.hasNews }) : null
+      );
+    })
+  );
+}
+function section(view, ctx) {
+  if (ctx.open === "milestones") return timeline(view, ctx);
+  if (ctx.open === "children") return children(view, ctx);
+  if (ctx.open === "refs") return refs(view, ctx);
+  return null;
+}
+function region(ctx, role, label, ...children2) {
+  return ctx.h("section", { class: "section", attrs: { "data-section": role, id: `sb-${role}`, role: "region", "aria-label": label } }, ...children2);
+}
+function moreButton(ctx, text, what) {
+  return ctx.h("button", {
+    class: "more",
+    text,
+    attrs: { type: "button", "data-expand": what },
+    on: { click: () => ctx.actions.expand(what) }
+  });
+}
+function timeline(view, ctx) {
+  const { h, t } = ctx;
+  const milestones = view.milestones;
+  if (!milestones.length) {
+    if (view.draft || !view.now) return null;
+    return region(ctx, "milestones", t.milestones, h("ul", { class: "tasks" }, taskRow({ id: "now", text: view.now.text, done: false, at: view.now.at }, true, ctx)));
+  }
+  let leading = 0;
+  while (leading < milestones.length && milestones[leading]?.state === "done") leading += 1;
+  const over = Math.min(leading, milestones.length - MILESTONES_SHOWN);
+  const folded = !ctx.expanded.has("milestones") && over > 1 ? over : 0;
+  return region(
+    ctx,
+    "milestones",
+    t.milestones,
+    folded ? moreButton(ctx, t.earlierMilestones(folded), "milestones") : null,
+    h("ol", { class: "tree" }, ...milestones.slice(folded).map((milestone) => milestoneRow(milestone, view, ctx)))
+  );
+}
+function milestoneRow(milestone, view, ctx) {
+  const { h, t } = ctx;
+  const mark = milestone.state === "done" ? "\u2713" : milestone.state === "current" ? "\u25CF" : "\u25CB";
+  const when = milestone.state === "done" && milestone.doneAt ? t.reachedAt(t.date(milestone.doneAt)) : void 0;
+  return h(
+    "li",
+    { class: "ms", title: when, attrs: { "data-state": milestone.state, "data-id": milestone.id } },
+    h("span", { class: "mark", text: mark, attrs: { "aria-hidden": "true" } }),
+    h("div", { class: "ms-body" }, h("span", { class: "ms-title", text: milestone.title }), milestone.state === "current" ? tasksOf(milestone, view, ctx) : null)
+  );
+}
+function tasksOf(milestone, view, ctx) {
+  const tasks = Array.isArray(milestone.tasks) ? milestone.tasks : [];
+  const nowText = view.now?.text.trim();
+  const nowIndex = nowText ? tasks.findIndex((task) => !task.done && task.text.trim() === nowText) : -1;
+  const doneCount = tasks.filter((task) => task.done).length;
+  const folded = !ctx.expanded.has("tasks") && doneCount > DONE_TASKS_SHOWN + 1 ? doneCount - DONE_TASKS_SHOWN : 0;
+  const rows = [];
+  let skipped = 0;
+  tasks.forEach((task, index) => {
+    if (task.done && skipped < folded) {
+      skipped += 1;
+      return;
+    }
+    rows.push(taskRow(task, index === nowIndex, ctx));
+  });
+  if (view.now && nowIndex < 0) rows.push(taskRow({ id: "now", text: view.now.text, done: false, at: view.now.at }, true, ctx));
+  if (!rows.length) return null;
+  const list = ctx.h("ul", { class: "tasks" }, ...rows);
+  return folded ? ctx.h("div", null, moreButton(ctx, ctx.t.earlierTasks(folded), "tasks"), list) : list;
+}
+function taskRow(task, isNow, ctx) {
+  const { h, t } = ctx;
+  const kind = task.done ? "done" : isNow ? "now" : task.threadId ? "child" : "open";
+  const mark = { done: "\u2713", now: "\u25B8", child: "\u21B3", open: "\u25CB" }[kind];
+  const childId = task.threadId;
+  const childTitle = childId ? task.threadTitle ?? shortId(childId) : void 0;
+  return h(
+    "li",
+    { class: "task", attrs: { "data-kind": kind, "data-id": task.id } },
+    h("span", { class: "mark", text: mark, attrs: { "aria-hidden": "true" } }),
+    h(
+      "div",
+      { class: "task-body" },
+      h("span", { class: "task-text", text: task.text }),
+      // The ▸ says it on screen; screen readers hear it in words.
+      isNow ? h("span", { class: "now-label sr-only", text: t.doing }) : null,
+      childId && childTitle ? h("button", {
+        class: "task-child",
+        text: t.inChild(childTitle),
+        title: t.open(childTitle),
+        attrs: { type: "button", "data-thread": childId },
+        on: { click: () => ctx.actions.open(childId) }
+      }) : null
+    )
+  );
+}
+function children(view, ctx) {
+  const { h, t } = ctx;
+  if (!view.children.length) return null;
+  const shown = ctx.expanded.has("children") ? view.children : view.children.slice(0, CHILDREN_SHOWN);
+  const rest = view.children.length - shown.length;
+  return region(
+    ctx,
+    "children",
+    t.children(view.children.length),
+    ...shown.map((child) => {
+      const meta = [child.current, child.progress?.total ? `${child.progress.done}/${child.progress.total}` : null, child.draft ? t.draft : null].filter(Boolean).join(" \xB7 ");
+      return h(
+        "button",
+        {
+          class: "child",
+          attrs: { type: "button", "data-thread": child.threadId, "aria-label": [t.open(child.title), t.live[child.threadStatus], meta].filter(Boolean).join(" \xB7 ") },
+          on: { click: () => ctx.actions.open(child.threadId, child.hostId) }
+        },
+        h("span", { class: "g", text: LIVE_GLYPH[child.threadStatus], title: t.live[child.threadStatus], attrs: { "data-status": child.threadStatus, "aria-hidden": "true" } }),
+        h("span", { class: "child-body" }, h("span", { class: "child-title", text: child.title }), meta ? h("span", { class: "child-meta", text: meta }) : null)
+      );
+    }),
+    rest > 0 ? moreButton(ctx, t.moreChildren(rest), "children") : null
+  );
+}
+function refs(view, ctx) {
+  const { t } = ctx;
+  if (!view.refs.length) return null;
+  const ordered = [...view.refs.filter(unseen), ...view.refs.filter((ref) => !unseen(ref))];
+  const shown = ctx.expanded.has("refs") ? ordered : ordered.slice(0, Math.max(REFS_SHOWN, ordered.filter(unseen).length));
+  const rest = ordered.length - shown.length;
+  return region(ctx, "refs", t.refs, ...shown.map((ref) => refRow(ref, ctx)), rest > 0 ? moreButton(ctx, t.moreRefs(rest), "refs") : null);
+}
+function refRow(ref, ctx) {
+  const { h, t, now } = ctx;
+  const state = ref.state ?? "unknown";
+  const href = /^https:\/\//iu.test(ref.url) ? ref.url : void 0;
+  const news = unseen(ref) ? ref.activity : void 0;
+  return h(
+    "div",
+    { class: "ref", attrs: { "data-ref": ref.key, "data-news": news ? "" : void 0 } },
+    h(
+      "a",
+      {
+        class: "ref-link",
+        attrs: { href, target: href ? "_blank" : void 0, rel: "noopener noreferrer", "data-ref": ref.key },
+        on: {
+          click: () => {
+            if (news) ctx.actions.seen(ref.key);
+            ctx.actions.followed();
+          }
+        }
+      },
+      h("span", { class: "ref-number", text: `${t.kind[ref.kind] ?? ref.kind} #${ref.number}` }),
+      h("span", { class: "ref-title", text: ref.title ?? ref.repo }),
+      h("span", { class: "ref-state", text: t.refState[state] ?? state, attrs: { "data-state": state } })
+    ),
+    news ? h(
+      "div",
+      { class: "ref-news" },
+      h("span", { class: "pix", attrs: { "aria-hidden": "true" } }),
+      h("span", { class: "ref-what", text: t.reason(news.reason) }),
+      h("span", { class: "ref-age", text: t.ago(news.at, now), title: t.date(news.at) }),
+      h("button", { class: "btn small seen", text: t.seen, attrs: { type: "button", "data-seen": ref.key }, on: { click: () => ctx.actions.seen(ref.key) } })
+    ) : null
+  );
+}
+function alert(ctx, className, failure, text = failure.message) {
+  return ctx.h("div", { class: `compose-result ${className}`.trim(), title: failure.cause, attrs: { role: "alert" }, text });
+}
+function compose(ctx) {
+  const { h, t } = ctx;
+  const state = ctx.compose;
+  const notes = [];
+  const result = state.result;
+  if (result?.ok)
+    notes.push(
+      h(
+        "div",
+        { class: "compose-result", attrs: { "data-ok": "" } },
+        h("span", { text: t.spawned(result.title) }),
+        h("button", { class: "btn small", text: t.openIt, attrs: { type: "button" }, on: { click: () => ctx.actions.open(result.childThreadId, result.hostId) } })
+      )
+    );
+  else if (result?.pending) notes.push(h("div", { class: "compose-result", attrs: { "data-pending": "" }, text: result.message }));
+  else if (result) notes.push(alert(ctx, "", result, t.spawnFailed(result.message)));
+  if (ctx.summaryRefused) notes.push(alert(ctx, "summary-refused", { message: t.noSummarizer }));
+  if (ctx.summaryFailed) notes.push(alert(ctx, "summary-refused", ctx.summaryFailed));
+  if (ctx.changeFailed) notes.push(alert(ctx, "change-failed", ctx.changeFailed));
+  if (!state.open) return notes.length ? h("div", { class: "compose" }, ...notes) : null;
+  const input = h("input", {
+    class: "compose-input",
+    attrs: { type: "text", placeholder: t.newChildHint, "aria-label": t.newChildHint, maxlength: "200", disabled: state.busy ? "" : void 0 }
+  });
+  input.value = state.text;
+  input.addEventListener("input", () => ctx.actions.type(input.value));
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.key !== "Enter") return;
+    event.preventDefault();
+    const text = input.value.trim();
+    if (text) ctx.actions.spawn({ text }, "new");
+  });
+  const attach = ctx.remote ? null : h("button", {
+    class: "btn small attach",
+    text: t.attachShort,
+    attrs: { type: "button", "aria-label": t.attach, disabled: state.busy ? "" : void 0 },
+    on: { click: () => ctx.actions.attach() }
+  });
+  const notice = state.notice ?? (ctx.remote ? t.remoteFiles : void 0);
+  return h(
+    "div",
+    { class: "compose", attrs: { "data-open": "", "data-remote": ctx.remote ? "" : void 0 } },
+    ...notes,
+    h("div", { class: "compose-field" }, input, attach),
+    state.files.length ? h("ul", { class: "attachments" }, ...state.files.map((file) => attachmentRow(file, ctx))) : null,
+    notice ? h("div", { class: "compose-notice", attrs: { role: "status" }, text: notice }) : null,
+    h(
+      "div",
+      { class: "compose-buttons" },
+      spawnButton(ctx, "new", () => {
+        const text = input.value.trim();
+        return text ? { text } : null;
+      }),
+      h("button", { class: "btn small", text: t.cancel, attrs: { type: "button", disabled: state.busy ? "" : void 0 }, on: { click: () => ctx.actions.compose(false) } })
+    )
+  );
+}
+function attachmentRow(file, ctx) {
+  const { h, t } = ctx;
+  return h(
+    "li",
+    { class: "attachment", title: file.name, attrs: { "data-kind": file.kind, "data-file": file.id } },
+    h("span", { class: "attachment-icon", text: t.fileKind[file.kind] }),
+    h("span", { class: "attachment-name", text: file.name }),
+    h("span", { class: "attachment-size", text: formatSize(file.size) }),
+    h("button", {
+      class: "attachment-remove",
+      text: "\xD7",
+      title: t.detach(file.name),
+      attrs: { type: "button", "aria-label": t.detach(file.name), disabled: ctx.compose.busy ? "" : void 0 },
+      on: { click: () => ctx.actions.detach(file.id) }
+    })
+  );
+}
+function footer(view, ctx) {
+  const { h, t, now } = ctx;
+  const tags = (view.shownTags ?? []).slice(0, TAGS_SHOWN);
+  const last = view.summary ? `${t.summarized(t.time(view.summary.at, now))} \xB7 ${view.summary.model}` : void 0;
+  const tip = [view.draft ? t.summarizeNow : t.resummarize, ...last ? [last] : []].join("\n");
+  const list = tags.map((tag) => `#${tag}`).join(" ");
+  return h(
+    "div",
+    { class: "foot" },
+    h("button", {
+      class: "link compose-open",
+      text: t.newChild,
+      attrs: { type: "button", "aria-expanded": String(ctx.compose.open) },
+      on: { click: () => ctx.actions.compose(!ctx.compose.open) }
+    }),
+    h("button", {
+      class: "link resummarize",
+      text: ctx.summarizing ? t.summarizing : t.summarize,
+      title: tip,
+      attrs: { type: "button", disabled: ctx.summarizing ? "" : void 0 },
+      on: { click: () => ctx.actions.summarize() }
+    }),
+    tags.length ? h("span", { class: "tags", attrs: { "data-full": list } }, ...tags.map((tag) => h("span", { class: "tag", text: `#${tag}` }))) : null
+  );
 }
 
 // src/core/hosts.ts
@@ -303,11 +872,11 @@ var ZH_ERRORS = {
   TOO_MANY_ATTACHMENTS: () => `\u6700\u591A\u9644\u5E26 ${ATTACH_MAX_FILES} \u4E2A\u6587\u4EF6`,
   UPLOADS_BUSY: () => "\u7B49\u7740\u53D1\u9001\u7684\u9644\u4EF6\u592A\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5",
   CHILD_FILES_TOO_LARGE: () => `\u4E00\u4E2A\u5B50\u5BF9\u8BDD\u7684\u9644\u4EF6\u5408\u8BA1\u4E0D\u80FD\u8D85\u8FC7 ${MAX_TOTAL}`,
-  NO_SUMMARIZER: () => "\u6CA1\u6709\u51DD\u7EC3\uFF1A\u6309\u8BBE\u7F6E\uFF0C\u8FD9\u4E2A Agent \u7684\u5BF9\u8BDD\u4E0D\u53D1\u7ED9\u6A21\u578B\u3002\u8981\u51DD\u7EC3\uFF0C\u8BF7\u5728\u603B\u89C8\u9875\u300C\u8BBE\u7F6E\u300D\u91CC\u4E3A\u300C\u5176\u4ED6 Agent\uFF08\u5982 pi\u3001DeepSeek\u3001Grok\uFF09\u7684\u5BF9\u8BDD\u300D\u9009\u4E00\u4E2A\u6A21\u578B",
+  NO_SUMMARIZER: () => "\u6CA1\u6709\u51DD\u7EC3\uFF1A\u8FD9\u4E2A Agent \u7684\u5BF9\u8BDD\u6309\u8BBE\u7F6E\u4E0D\u53D1\u7ED9\u6A21\u578B\uFF1B\u8981\u51DD\u7EC3\uFF0C\u5148\u5728\u603B\u89C8\u9875\u300C\u8BBE\u7F6E\u300D\u91CC\u4E3A\u5176\u4ED6 Agent \u9009\u4E00\u4E2A\u6A21\u578B",
   UNAVAILABLE: (detail) => `\u6539\u4E0D\u4E86 Agent \u534F\u4F5C\uFF1A${detail}`,
   NEWER_VERSION: () => "\u6570\u636E\u6587\u4EF6\u662F\u66F4\u65B0\u7248\u672C\u7684\u7B2C\u4E8C\u5927\u8111\u63D2\u4EF6\u5199\u7684\uFF0C\u8FD9\u91CC\u6CA1\u6709\u6539\u52A8\u5B83\uFF1B\u8BF7\u66F4\u65B0\u63D2\u4EF6",
-  PENDING: () => "codexhost \u6CA1\u6709\u53CA\u65F6\u7B54\u590D\uFF0C\u5B50\u5BF9\u8BDD\u53EF\u80FD\u8FD8\u5728\u6253\u5F00\uFF1A\u5F00\u597D\u540E\u4F1A\u51FA\u73B0\u5728\u672C\u5BF9\u8BDD\u4E0B\u65B9\uFF0C\u5148\u4E0D\u8981\u518D\u70B9",
-  REMOTE_ATTACHMENTS: () => "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF0C\u5B50\u5BF9\u8BDD\u4E5F\u5F00\u5728\u90A3\u91CC\uFF0C\u90A3\u53F0\u7535\u8111\u8BFB\u4E0D\u5230\u672C\u673A\u7684\u6587\u4EF6\uFF1A\u5F00\u5B50\u5BF9\u8BDD\u65F6\u4E0D\u80FD\u9644\u5E26\u7167\u7247\u3001\u6587\u4EF6\u6216\u89C6\u9891"
+  PENDING: () => "codexhost \u8FD8\u6CA1\u7B54\u590D\uFF0C\u5B50\u5BF9\u8BDD\u53EF\u80FD\u8FD8\u5728\u6253\u5F00\uFF0C\u5148\u4E0D\u8981\u518D\u70B9",
+  REMOTE_ATTACHMENTS: () => "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF0C\u5B50\u5BF9\u8BDD\u4E0D\u80FD\u9644\u5E26\u672C\u673A\u7684\u6587\u4EF6"
 };
 var EN_ERRORS = {
   INVALID_ARGUMENT: (detail) => `Not changed: ${detail}`,
@@ -327,50 +896,23 @@ var EN_ERRORS = {
   TOO_MANY_ATTACHMENTS: () => `At most ${ATTACH_MAX_FILES} files`,
   UPLOADS_BUSY: () => "Too many files are waiting to be sent; try again in a moment",
   CHILD_FILES_TOO_LARGE: () => `The files of one child conversation may add up to ${MAX_TOTAL} at most`,
-  NO_SUMMARIZER: () => "Not summarized: the settings send conversations of this agent to no model. To summarize it, choose a model under \u201CConversations of other agents (pi, DeepSeek, Grok, \u2026)\u201D in the overview's Settings tab",
+  NO_SUMMARIZER: () => "Not summarized: the settings send this agent's conversations to no model; choose one for other agents in the overview's Settings first",
   UNAVAILABLE: (detail) => `The agent integration cannot be changed: ${detail}`,
   NEWER_VERSION: () => "A data file was written by a newer version of Second Brain and was left as it is; update the extension",
-  PENDING: () => "No answer from codexhost yet; the child may still open under this conversation",
-  REMOTE_ATTACHMENTS: () => "This conversation is on another computer, where the child opens too, and that computer cannot read files on this one: no photos, files or videos can go along"
+  PENDING: () => "No answer from codexhost yet; the child may still be opening, do not select it again",
+  REMOTE_ATTACHMENTS: () => "This conversation is on another computer: no files from this one can go along"
 };
 function errorText(table, fallback, code, message) {
   const detail = errorDetail(message);
   return isErrorCode(code) ? table[code](detail) : fallback(detail);
 }
-function relative(at, now, locale) {
-  const minutes = Math.round((now - at) / 6e4);
-  if (minutes < 1) return locale === "zh-CN" ? "\u521A\u521A" : "just now";
-  if (minutes < 60) return locale === "zh-CN" ? `${minutes} \u5206\u949F\u524D` : `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return locale === "zh-CN" ? `${hours} \u5C0F\u65F6\u524D` : `${hours} h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return locale === "zh-CN" ? `${days} \u5929\u524D` : `${days} d ago`;
-  const date = new Date(at);
-  return locale === "zh-CN" ? `${date.getMonth() + 1}\u6708${date.getDate()}\u65E5` : date.toLocaleDateString("en", { month: "short", day: "numeric" });
-}
 var zh = {
   mainline: "\u4E3B\u7EBF",
   doing: "\u6B63\u5728\u505A",
   noMainline: "\u672C\u5BF9\u8BDD\u8FD8\u6CA1\u6709\u4E3B\u7EBF",
-  setAsMainline: "\u8BBE\u4E3A\u4E3B\u7EBF",
-  goalPlaceholder: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u505A\u4EC0\u4E48\uFF1F",
-  dismiss: "\u5FFD\u7565",
-  showLess: "\u6536\u8D77",
-  complete: "\u5B8C\u6210",
-  remove: "\u5220\u9664",
-  edit: "\u4FEE\u6539",
-  confirm: "\u518D\u70B9\u4E00\u6B21\u786E\u8BA4",
-  armed: (label) => `${label}\uFF1A3 \u79D2\u5185\u518D\u70B9\u4E00\u6B21\u786E\u8BA4`,
-  collapse: "\u6536\u8D77",
   offline: "\u7B2C\u4E8C\u5927\u8111\u7684\u540E\u53F0\u672A\u8FDE\u63A5\uFF0C\u6B63\u5728\u91CD\u8BD5",
-  overviewHint: { desktop: "\u5B8C\u6574\u603B\u89C8\u4E0E Agent \u534F\u4F5C\uFF1A\u8BBE\u7F6E \u2192 \u63D2\u4EF6\u9875\u9762 \u2192 \u7B2C\u4E8C\u5927\u8111", web: "\u5B8C\u6574\u603B\u89C8\u4E0E Agent \u534F\u4F5C\uFF1A\u5DE6\u4FA7\u300C\u63D2\u4EF6\u300D\u2192\u300C\u7B2C\u4E8C\u5927\u8111\u300D" },
-  agentHint: "\u5F00\u7740\u81EA\u52A8\u51DD\u7EC3\u65F6\uFF0C\u6A21\u578B\u4F1A\u5728\u56DE\u590D\u7ED3\u675F\u540E\u5199\u51FA\u4E3B\u7EBF\uFF1B\u88C5\u597D Agent \u534F\u4F5C\u540E\uFF0CAgent \u4F1A\u8FB9\u505A\u8FB9\u8BB0\u5F55\u652F\u7EBF\u4EFB\u52A1\u3002",
-  status: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", idle: "\u7A7A\u95F2", unknown: "\u72B6\u6001\u672A\u77E5" },
-  open: "\u6253\u5F00",
-  time: (at, now) => relative(at, now, "zh-CN"),
   error: (code, message) => errorText(ZH_ERRORS, (detail) => `\u64CD\u4F5C\u6CA1\u6709\u6210\u529F\uFF1A${detail}`, code, message),
   labelled: (label, text) => `${label}\uFF1A${text}`,
-  counted: (title, done, total) => `${title}\uFF08${done}/${total}\uFF09`,
   joinParts: (parts) => parts.join("\uFF0C"),
   cardLabel: (title) => `\u4E3B\u7EBF\uFF1A${title}`,
   newsOne: (number) => `#${number} \u6709\u65B0\u52A8\u6001`,
@@ -382,6 +924,8 @@ var zh = {
     approved: "\u8BC4\u5BA1\u901A\u8FC7",
     changes_requested: "\u8981\u6C42\u4FEE\u6539",
     merged: "\u5DF2\u5408\u5E76",
+    closed: "\u5DF2\u5173\u95ED",
+    reopened: "\u91CD\u65B0\u6253\u5F00",
     review_requested: "\u8BF7\u4F60 review",
     mention: "\u63D0\u5230\u4E86\u4F60",
     author: "\u6709\u65B0\u52A8\u6001",
@@ -392,72 +936,17 @@ var zh = {
     subscribed: "\u6709\u65B0\u52A8\u6001",
     team_mention: "\u63D0\u5230\u4E86\u4F60\u7684\u56E2\u961F"
   })[reason] ?? "\u6709\u65B0\u52A8\u6001",
-  jump: "\u8DF3\u8F6C",
-  inThisWindow: "\u5C31\u5728\u672C\u5BF9\u8BDD",
-  turn: (n) => `\u7B2C ${n} \u8F6E`,
-  asked: (text) => `\u5F53\u65F6\u7684\u95EE\u9898\uFF1A${text}`,
-  noteLabel: (text) => `\u8BF4\u660E\uFF1A${text}`,
-  windowRefs: "\u672C\u5BF9\u8BDD\u7684 PR \u4E0E Issue",
-  noResults: "\u6CA1\u627E\u5230\u3002\u53EF\u4EE5\u6362\u6210 PR \u6216 issue \u7F16\u53F7\u3001\u94FE\u63A5\u91CC\u7684\u4E00\u6BB5\u3001\u6807\u7B7E\uFF0C\u6216\u5F53\u65F6\u95EE\u7684\u8BDD\u3002",
-  kind: { pr: "PR", issue: "Issue" },
-  refState: { open: "\u8FDB\u884C\u4E2D", closed: "\u5DF2\u5173\u95ED", merged: "\u5DF2\u5408\u5E76" },
-  fromWindow: (title) => `\u6765\u6E90\u5BF9\u8BDD\u300C${title}\u300D`,
   draftLabel: "\u672A\u51DD\u7EC3",
   milestones: "\u91CC\u7A0B\u7891",
-  noMilestones: "\u8FD8\u6CA1\u6709\u91CC\u7A0B\u7891\u3002\u91CC\u7A0B\u7891\u662F\u9636\u6BB5\u6027\u6210\u679C\uFF0C\u4F8B\u5982\u300C\u5B9A\u4F4D\u539F\u56E0\u300D\u300C\u63D0\u4EA4 PR\u300D\u300C\u5408\u5E76\u9A8C\u8BC1\u300D\u3002",
-  reach: "\u8FBE\u6210\u672C\u9636\u6BB5",
-  addMilestone: "\u6DFB\u52A0\u91CC\u7A0B\u7891\u2026",
-  makeCurrent: "\u8BBE\u4E3A\u5F53\u524D",
-  addTask: "\u8BB0\u4E00\u6761\u652F\u7EBF\u4EFB\u52A1\u2026",
-  tasksCount: (n) => `${n} \u4E2A\u652F\u7EBF\u4EFB\u52A1`,
-  earlierMilestones: (n) => `\u8FD8\u6709 ${n} \u4E2A\u66F4\u65E9\u7684\u91CC\u7A0B\u7891`,
-  byChild: (title) => `\u5B50\u5BF9\u8BDD\u300C${title}\u300D`,
-  spinoffs: "\u5F15\u7533\u95EE\u9898",
-  spawnChild: "\u5F00\u5B50\u5BF9\u8BDD",
-  keepHere: "\u672C\u5BF9\u8BDD\u5904\u7406",
-  spawned: (title) => `\u5DF2\u5F00\u5B50\u5BF9\u8BDD\uFF1A${title}`,
-  children: "\u5B50\u5BF9\u8BDD",
-  fromParent: (title) => `\u6765\u81EA\uFF1A${title}`,
-  linkedTo: (title) => `\u5173\u8054\uFF1A${title}`,
-  conversationStatus: { active: "\u8FDB\u884C\u4E2D", paused: "\u5DF2\u6682\u505C", done: "\u5DF2\u5B8C\u6210" },
-  pause: "\u6682\u505C",
-  resume: "\u7EE7\u7EED",
-  finishMainline: "\u5B8C\u6210\u4E3B\u7EBF",
-  reopenMainline: "\u91CD\u65B0\u6253\u5F00",
-  editTags: "\u6539\u6807\u7B7E",
-  tagsPlaceholder: "\u6807\u7B7E\uFF0C\u7528\u9017\u53F7\u5206\u9694\uFF1A\u9879\u76EE\u3001\u6A21\u5757\u3001\u7C7B\u578B\u3001\u7F16\u53F7",
-  planPlaceholder: "\u91CC\u7A0B\u7891\uFF08\u53EF\u9009\uFF09\uFF0C\u7528 | \u5206\u9694\uFF1A\u5B9A\u4F4D\u539F\u56E0|\u63D0\u4EA4 PR|\u5408\u5E76\u9A8C\u8BC1",
-  firstPromptLabel: (text) => `\u8D77\u56E0\uFF1A${text}`,
-  lastPromptLabel: (text) => `\u6700\u8FD1\u8BF7\u6C42\uFF1A${text}`,
-  findConversations: "\u627E\u5BF9\u8BDD",
-  findConversationsPlaceholder: "\u7F16\u53F7\u3001\u94FE\u63A5\u6216\u5173\u952E\u8BCD\uFF0C\u4F8B\u5982 42\u3001\u767B\u5F55\u9875",
-  matchField: { ref: "PR/Issue", tag: "\u6807\u7B7E", title: "\u4E3B\u7EBF", milestone: "\u91CC\u7A0B\u7891", task: "\u652F\u7EBF\u4EFB\u52A1", spinoff: "\u5F15\u7533\u95EE\u9898", prompt: "\u5F53\u65F6\u7684\u95EE\u9898", threadTitle: "\u5BF9\u8BDD\u6807\u9898", favorite: "\u6536\u85CF" },
-  progress: (done, total) => `\u25C6 ${done}/${total}`,
-  current: (title) => `\u25CF ${title}`
+  progress: (done, total) => `${done}/${total}`
 };
 var en = {
   mainline: "Mainline",
   doing: "Doing",
   noMainline: "This conversation has no mainline",
-  setAsMainline: "Set as mainline",
-  goalPlaceholder: "What is this conversation doing?",
-  dismiss: "Dismiss",
-  showLess: "Show less",
-  complete: "Done",
-  remove: "Remove",
-  edit: "Edit",
-  confirm: "Click again to confirm",
-  armed: (label) => `${label}: click again within 3 seconds to confirm`,
-  collapse: "Collapse",
   offline: "Second Brain's backend is unreachable, retrying",
-  overviewHint: { desktop: "Overview and agent setup: Settings \u2192 Plugin pages \u2192 Second Brain", web: "Overview and agent setup: Plugins \u2192 Second Brain" },
-  agentHint: "With automatic summaries on, a model writes the mainline after a reply; with the agent integration installed, agents record tasks as they work.",
-  status: { running: "Running", waiting: "Needs you", idle: "Idle", unknown: "Unknown" },
-  open: "Open",
-  time: (at, now) => relative(at, now, "en"),
   error: (code, message) => errorText(EN_ERRORS, (detail) => `That did not work: ${detail}`, code, message),
   labelled: (label, text) => `${label}: ${text}`,
-  counted: (title, done, total) => `${title} (${done}/${total})`,
   joinParts: (parts) => parts.join(", "),
   cardLabel: (title) => `Mainline: ${title}`,
   newsOne: (number) => `#${number} has news`,
@@ -469,6 +958,8 @@ var en = {
     approved: "Approved",
     changes_requested: "Changes requested",
     merged: "Merged",
+    closed: "Closed",
+    reopened: "Reopened",
     review_requested: "Review requested",
     mention: "You were mentioned",
     author: "New activity",
@@ -479,52 +970,2081 @@ var en = {
     subscribed: "New activity",
     team_mention: "Your team was mentioned"
   })[reason] ?? "New activity",
-  jump: "Go",
-  inThisWindow: "This conversation",
-  turn: (n) => `turn ${n}`,
-  asked: (text) => `Asked then: ${text}`,
-  noteLabel: (text) => `Note: ${text}`,
-  windowRefs: "PRs and issues of this conversation",
-  noResults: "Nothing found. Try a PR or issue number, part of a link, a tag or words from the request.",
-  kind: { pr: "PR", issue: "Issue" },
-  refState: { open: "Open", closed: "Closed", merged: "Merged" },
-  fromWindow: (title) => `From "${title}"`,
   draftLabel: "Not summarized",
   milestones: "Milestones",
-  noMilestones: 'No milestones yet. Milestones are stage results, such as "find the cause", "open the PR", "verify after merge".',
-  reach: "Stage reached",
-  addMilestone: "Add a milestone\u2026",
-  makeCurrent: "Make current",
-  addTask: "Add a task\u2026",
-  tasksCount: (n) => `${n} task${n === 1 ? "" : "s"}`,
-  earlierMilestones: (n) => `${n} earlier milestone${n === 1 ? "" : "s"}`,
-  byChild: (title) => `child conversation "${title}"`,
-  spinoffs: "Spin-offs",
-  spawnChild: "Child conversation",
-  keepHere: "Handle here",
-  spawned: (title) => `Child conversation: ${title}`,
-  children: "Child conversations",
-  fromParent: (title) => `From: ${title}`,
-  linkedTo: (title) => `Linked: ${title}`,
-  conversationStatus: { active: "Active", paused: "Paused", done: "Done" },
-  pause: "Pause",
-  resume: "Resume",
-  finishMainline: "Finish",
-  reopenMainline: "Reopen",
-  editTags: "Edit tags",
-  tagsPlaceholder: "Tags, separated by commas: project, area, kind, numbers",
-  planPlaceholder: "Milestones (optional), separated by |: find the cause|open the PR|verify",
-  firstPromptLabel: (text) => `Started with: ${text}`,
-  lastPromptLabel: (text) => `Last request: ${text}`,
-  findConversations: "Find a conversation",
-  findConversationsPlaceholder: "Number, link or words, for example 42 or login page",
-  matchField: { ref: "PR/issue", tag: "tag", title: "mainline", milestone: "milestone", task: "task", spinoff: "spin-off", prompt: "request", threadTitle: "conversation title", favorite: "saved passage" },
-  progress: (done, total) => `\u25C6 ${done}/${total}`,
-  current: (title) => `\u25CF ${title}`
+  progress: (done, total) => `${done}/${total}`
 };
 function strings(locale) {
   return locale === "zh-CN" ? zh : en;
 }
+
+// src/ui/hover/strings.ts
+var HOST_STATES_ZH = { connected: "\u5DF2\u8FDE\u63A5", connecting: "\u8FDE\u63A5\u4E2D", "auth-error": "\u8BA4\u8BC1\u5931\u8D25", offline: "\u79BB\u7EBF", disabled: "\u5DF2\u505C\u7528", unknown: "\u72B6\u6001\u672A\u77E5" };
+var HOST_STATES_EN = { connected: "Connected", connecting: "Connecting", "auth-error": "Auth error", offline: "Offline", disabled: "Disabled", unknown: "State unknown" };
+var REASONS_ZH = {
+  comment: "\u6709\u65B0\u8BC4\u8BBA",
+  review: "\u6709\u65B0\u8BC4\u5BA1",
+  approved: "\u8BC4\u5BA1\u901A\u8FC7",
+  changes_requested: "\u8981\u6C42\u4FEE\u6539",
+  merged: "\u5DF2\u5408\u5E76",
+  closed: "\u5DF2\u5173\u95ED",
+  reopened: "\u91CD\u65B0\u6253\u5F00",
+  review_requested: "\u8BF7\u4F60 review",
+  mention: "\u63D0\u5230\u4E86\u4F60",
+  state_change: "\u72B6\u6001\u53D8\u4E86",
+  assign: "\u6307\u6D3E\u7ED9\u4F60",
+  ci_activity: "CI \u6709\u7ED3\u679C",
+  team_mention: "\u63D0\u5230\u4E86\u4F60\u7684\u56E2\u961F"
+};
+var REASONS_EN = {
+  comment: "New comment",
+  review: "New review",
+  approved: "Approved",
+  changes_requested: "Changes requested",
+  merged: "Merged",
+  closed: "Closed",
+  reopened: "Reopened",
+  review_requested: "Review requested",
+  mention: "You were mentioned",
+  state_change: "State changed",
+  assign: "Assigned to you",
+  ci_activity: "CI finished",
+  team_mention: "Your team was mentioned"
+};
+function relative(at, now, locale) {
+  const zh4 = locale === "zh-CN";
+  const minutes = Math.round((now - at) / 6e4);
+  if (minutes < 1) return zh4 ? "\u521A\u521A" : "just now";
+  if (minutes < 60) return zh4 ? `${minutes} \u5206\u949F\u524D` : `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return zh4 ? `${hours} \u5C0F\u65F6\u524D` : `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return zh4 ? `${days} \u5929\u524D` : `${days} d ago`;
+  const date = new Date(at);
+  return zh4 ? `${date.getMonth() + 1}\u6708${date.getDate()}\u65E5` : date.toLocaleDateString("en", { month: "short", day: "numeric" });
+}
+function short(at, now, locale) {
+  const minutes = Math.round((now - at) / 6e4);
+  if (minutes < 1) return locale === "zh-CN" ? "\u521A\u521A" : "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days}d`;
+  const date = new Date(at);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+var zh2 = {
+  locale: "zh-CN",
+  draft: "\u672A\u51DD\u7EC3",
+  state: { failed: "\u5931\u8D25", waiting: "\u7B49\u4F60\u5904\u7406", running: "\u8FD0\u884C\u4E2D", summarizing: "\u51DD\u7EC3\u4E2D", done: "\u5DF2\u5B8C\u6210", paused: "\u5DF2\u6682\u505C", idle: "\u7A7A\u95F2", error: "\u8BFB\u53D6\u5931\u8D25" },
+  live: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", failed: "\u4E0A\u4E00\u8F6E\u5931\u8D25", idle: "\u7A7A\u95F2", unknown: "\u72B6\u6001\u672A\u77E5" },
+  now: "\u73B0\u5728",
+  next: "\u63A5\u7740",
+  last: "\u521A\u624D",
+  asked: "\u8BF7\u6C42",
+  origin: "\u8D77\u56E0",
+  from: "\u6765\u81EA",
+  related: "\u5173\u8054",
+  titleLabel: "\u6807\u9898",
+  clipName: (label, text, open) => `${label}\uFF1A${text}\uFF08${open ? "\u6536\u8D77" : "\u663E\u793A\u5168\u90E8"}\uFF09`,
+  hasNews: "\u6709\u65B0\u52A8\u6001",
+  milestones: "\u91CC\u7A0B\u7891",
+  noMilestones: "\u8FD8\u6CA1\u6709\u8BB0\u5F55\u91CC\u7A0B\u7891",
+  doing: "\u6B63\u5728\u505A",
+  inChild: (title) => `\u5B50\u5BF9\u8BDD\u300C${title}\u300D`,
+  earlierMilestones: (count) => `\u8FD8\u6709 ${count} \u4E2A\u66F4\u65E9\u7684\u91CC\u7A0B\u7891`,
+  earlierTasks: (count) => `\u8FD8\u6709 ${count} \u9879\u5DF2\u5B8C\u6210`,
+  reachedAt: (date) => `\u8FBE\u6210\u4E8E ${date}`,
+  progress: (done, total) => `${total} \u4E2A\u91CC\u7A0B\u7891\u5DF2\u8FBE\u6210 ${done} \u4E2A`,
+  children: (count) => `\u5B50\u5BF9\u8BDD\uFF08${count}\uFF09`,
+  childrenShort: "\u5B50\u5BF9\u8BDD",
+  moreChildren: (count) => `\u8FD8\u6709 ${count} \u4E2A\u5B50\u5BF9\u8BDD`,
+  refs: "PR \u4E0E Issue",
+  refsShort: "PR/Issue",
+  moreRefs: (count) => `\u8FD8\u6709 ${count} \u4E2A`,
+  kind: { pr: "PR", issue: "Issue" },
+  refState: { open: "\u8FDB\u884C\u4E2D", closed: "\u5DF2\u5173\u95ED", merged: "\u5DF2\u5408\u5E76", unknown: "\u72B6\u6001\u5F85\u786E\u8BA4" },
+  loading: "\u6B63\u5728\u8BFB\u53D6\u2026",
+  failed: (message) => `\u8BFB\u53D6\u5931\u8D25\uFF1A${message}`,
+  noThread: "\u627E\u4E0D\u5230\u8FD9\u4E2A\u5BF9\u8BDD",
+  badResponse: "\u540E\u53F0\u8FD4\u56DE\u7684\u6570\u636E\u65E0\u6CD5\u8BC6\u522B",
+  unknownError: "\u540E\u53F0\u6CA1\u6709\u5B8C\u6210\u8FD9\u6B21\u8BF7\u6C42",
+  open: (title) => `\u6253\u5F00\u300C${title}\u300D`,
+  spinoffs: "\u5F15\u7533\u95EE\u9898",
+  spawnChild: "\u5F00\u5B50\u5BF9\u8BDD",
+  keepHere: "\u672C\u5BF9\u8BDD\u5904\u7406",
+  dismiss: "\u5FFD\u7565",
+  newChild: "+ \u5B50\u5BF9\u8BDD",
+  newChildHint: "\u65B0\u95EE\u9898\u4E00\u53E5\u8BDD\uFF0C\u4F8B\u5982\uFF1A\u89C6\u9891\u70B9\u4E0D\u5F00",
+  confirm: "\u518D\u70B9\u4E00\u6B21\u786E\u8BA4",
+  cancel: "\u53D6\u6D88",
+  spawning: "\u6B63\u5728\u5F00\u5B50\u5BF9\u8BDD\u2026",
+  spawned: (title) => `\u5DF2\u5F00\u5B50\u5BF9\u8BDD\u300C${title}\u300D`,
+  spawnFailed: (message) => `\u6CA1\u6709\u5F00\u6210\uFF1A${message}`,
+  spawnPending: "\u6B63\u5728\u6253\u5F00\u5B50\u5BF9\u8BDD\uFF1Acodexhost \u8FD8\u6CA1\u7B54\u590D\uFF0C\u5148\u4E0D\u8981\u518D\u70B9",
+  armed: (label) => `${label}\uFF1A3 \u79D2\u5185\u518D\u70B9\u4E00\u6B21\u786E\u8BA4`,
+  openIt: "\u6253\u5F00",
+  changeFailed: (message) => `\u6CA1\u6709\u6539\u6210\uFF1A${message}`,
+  news: "PR \u4E0E Issue \u65B0\u52A8\u6001",
+  moreNews: (count) => `\u8FD8\u6709 ${count} \u6761\u65B0\u52A8\u6001`,
+  reason: (reason) => REASONS_ZH[reason] ?? "\u6709\u65B0\u52A8\u6001",
+  seen: "\u77E5\u9053\u4E86",
+  summary: (count) => `${count} \u6761 PR \u4E0E Issue \u65B0\u52A8\u6001`,
+  openConversation: "\u6253\u5F00\u5BF9\u8BDD",
+  fromConversation: (title, turn) => turn > 0 ? `\u6765\u81EA\u5BF9\u8BDD\u300C${title}\u300D\u7B2C ${turn} \u8F6E` : `\u6765\u81EA\u5BF9\u8BDD\u300C${title}\u300D`,
+  summarized: (time) => `\u6A21\u578B\u51DD\u7EC3 \xB7 ${time}`,
+  summarize: "\u21BB \u51DD\u7EC3",
+  resummarize: "\u91CD\u65B0\u51DD\u7EC3",
+  summarizeNow: "\u7ACB\u5373\u51DD\u7EC3",
+  summarizing: "\u51DD\u7EC3\u4E2D\u2026",
+  noSummarizer: "\u6CA1\u6709\u51DD\u7EC3\uFF1A\u8FD9\u4E2A Agent \u7684\u5BF9\u8BDD\u6309\u8BBE\u7F6E\u4E0D\u53D1\u7ED9\u6A21\u578B\uFF1B\u8981\u51DD\u7EC3\uFF0C\u5148\u5728\u603B\u89C8\u9875\u300C\u8BBE\u7F6E\u300D\u91CC\u4E3A\u5176\u4ED6 Agent \u9009\u4E00\u4E2A\u6A21\u578B\u3002",
+  attach: "\u6DFB\u52A0\u7167\u7247\u3001\u6587\u4EF6\u6216\u89C6\u9891",
+  attachShort: "+ \u9644\u4EF6",
+  fileKind: { image: "\u56FE\u7247", video: "\u89C6\u9891", file: "\u6587\u4EF6" },
+  detach: (name) => `\u79FB\u9664\u300C${name}\u300D`,
+  uploading: (percent) => `\u6B63\u5728\u4E0A\u4F20\u9644\u4EF6 ${percent}%`,
+  dropHere: "\u677E\u5F00\u5373\u53EF\u6DFB\u52A0\u9644\u4EF6",
+  tooLarge: (name, limit) => `\u300C${name}\u300D\u8D85\u8FC7 ${limit}\uFF0C\u6CA1\u6709\u52A0\u4E0A`,
+  tooMany: (count) => `\u6700\u591A\u9644\u5E26 ${count} \u4E2A\u6587\u4EF6`,
+  tooMuch: (limit) => `\u9644\u4EF6\u5408\u8BA1\u4E0D\u80FD\u8D85\u8FC7 ${limit}`,
+  host: (name, state) => `${name ?? "\u53E6\u4E00\u53F0\u7535\u8111"} \xB7 ${HOST_STATES_ZH[state]}`,
+  remoteFiles: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF0C\u5B50\u5BF9\u8BDD\u4E0D\u80FD\u9644\u5E26\u672C\u673A\u7684\u6587\u4EF6",
+  time: (at, now) => relative(at, now, "zh-CN"),
+  ago: (at, now) => short(at, now, "zh-CN"),
+  date: (at) => new Date(at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })
+};
+var en2 = {
+  locale: "en",
+  draft: "Not summarized",
+  state: { failed: "Failed", waiting: "Needs you", running: "Running", summarizing: "Summarizing", done: "Done", paused: "Paused", idle: "Idle", error: "Could not load" },
+  live: { running: "Running", waiting: "Needs you", failed: "Last turn failed", idle: "Idle", unknown: "Unknown" },
+  now: "Now",
+  next: "Next",
+  last: "Last",
+  asked: "Asked",
+  origin: "Origin",
+  from: "From",
+  related: "Linked",
+  titleLabel: "Title",
+  clipName: (label, text, open) => `${label}: ${text} (${open ? "show less" : "show all"})`,
+  hasNews: "has news",
+  milestones: "Milestones",
+  noMilestones: "No milestones yet",
+  doing: "Doing",
+  inChild: (title) => `In child "${title}"`,
+  earlierMilestones: (count) => plural(count, "earlier milestone"),
+  earlierTasks: (count) => `${count} more done`,
+  reachedAt: (date) => `Reached ${date}`,
+  progress: (done, total) => `${done} of ${plural(total, "milestone")} reached`,
+  children: (count) => `Child conversations (${count})`,
+  childrenShort: "Children",
+  moreChildren: (count) => `${count} more`,
+  refs: "PRs and issues",
+  refsShort: "PR/Issue",
+  moreRefs: (count) => `${count} more`,
+  kind: { pr: "PR", issue: "Issue" },
+  refState: { open: "Open", closed: "Closed", merged: "Merged", unknown: "Status unknown" },
+  loading: "Loading\u2026",
+  failed: (message) => `Could not load: ${message}`,
+  noThread: "This conversation was not found",
+  badResponse: "The backend sent something unexpected",
+  unknownError: "The backend did not finish the request",
+  open: (title) => `Open "${title}"`,
+  spinoffs: "Spin-off",
+  spawnChild: "Open child",
+  keepHere: "Handle here",
+  dismiss: "Dismiss",
+  newChild: "+ Child",
+  newChildHint: "The new problem in one line",
+  confirm: "Click again to confirm",
+  cancel: "Cancel",
+  spawning: "Opening the child conversation\u2026",
+  spawned: (title) => `Opened child conversation "${title}"`,
+  spawnFailed: (message) => `Could not open it: ${message}`,
+  spawnPending: "Opening the child conversation: no answer from codexhost yet; do not select it again",
+  armed: (label) => `${label}: click again within 3 seconds to confirm`,
+  openIt: "Open",
+  changeFailed: (message) => `Not changed: ${message}`,
+  news: "PR and issue news",
+  moreNews: (count) => `${count} more`,
+  reason: (reason) => REASONS_EN[reason] ?? "New activity",
+  seen: "Got it",
+  summary: (count) => `${count} new on your PRs and issues`,
+  openConversation: "Open conversation",
+  fromConversation: (title, turn) => turn > 0 ? `From "${title}", turn ${turn}` : `From "${title}"`,
+  summarized: (time) => `Summarized ${time}`,
+  summarize: "\u21BB Summarize",
+  resummarize: "Summarize again",
+  summarizeNow: "Summarize now",
+  summarizing: "Summarizing\u2026",
+  noSummarizer: "Not summarized: the settings send this agent's conversations to no model; choose one for other agents in the overview's Settings first.",
+  attach: "Add photos, files or videos",
+  attachShort: "+ Files",
+  fileKind: { image: "image", video: "video", file: "file" },
+  detach: (name) => `Remove "${name}"`,
+  uploading: (percent) => `Uploading ${percent}%`,
+  dropHere: "Drop to attach",
+  tooLarge: (name, limit) => `"${name}" is over ${limit} and was left out`,
+  tooMany: (count) => `At most ${count} files`,
+  tooMuch: (limit) => `Attachments may add up to ${limit} at most`,
+  host: (name, state) => `${name ?? "Another computer"} \xB7 ${HOST_STATES_EN[state]}`,
+  remoteFiles: "This conversation is on another computer: no files from this one can go along",
+  time: (at, now) => relative(at, now, "en"),
+  ago: (at, now) => short(at, now, "en"),
+  date: (at) => new Date(at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })
+};
+function hoverStrings(locale) {
+  return locale === "zh-CN" ? zh2 : en2;
+}
+function hoverLocale(doc) {
+  return localeOf(doc.documentElement.lang || doc.defaultView?.navigator.language);
+}
+
+// src/ui/hover/upload.ts
+var UPLOAD_PARALLEL = 3;
+function base64(bytes) {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
+  return btoa(binary);
+}
+function bytesOf(blob) {
+  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error ?? new Error("could not read the file"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+async function uploadFile(invoke, file, name, sent) {
+  const begin = { name, size: file.size, ...file.type ? { type: file.type } : {} };
+  const begun = await invoke("attach.begin", begin);
+  const id = begun?.id;
+  if (typeof id !== "string" || !id) throw new Error("the backend did not take the file");
+  const offsets = [];
+  for (let offset = 0; offset < file.size; offset += ATTACH_CHUNK_BYTES) offsets.push(offset);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < offsets.length) {
+      const offset = offsets[next++];
+      try {
+        const piece = file.slice(offset, offset + ATTACH_CHUNK_BYTES);
+        const chunk = { id, offset, data: base64(new Uint8Array(await bytesOf(piece))) };
+        await invoke("attach.chunk", chunk);
+        if (!failed) sent(piece.size);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, offsets.length) }, worker));
+  return id;
+}
+
+// src/ui/hover/session.ts
+var CONFIRM_MS = 3e3;
+var PICKER_GRACE_MS = 1e3;
+var SUMMARY_WAIT_MS = 3 * 6e4;
+var CAUSE_LENGTH = 300;
+var Said = class extends Error {
+};
+function describeError(error, t) {
+  if (error instanceof Said) return { message: error.message };
+  const code = errorCodeOf(error);
+  const message = error instanceof Error ? error.message : String(error);
+  const line = Array.from(errorDetail(message).split("\n")[0]?.trim() ?? "");
+  const cause = line.length > CAUSE_LENGTH ? `${line.slice(0, CAUSE_LENGTH - 1).join("")}\u2026` : line.join("");
+  const withCause = cause ? { cause } : {};
+  if (code === "NO_THREAD") return { message: t.noThread, ...withCause };
+  if (isErrorCode(code)) return { message: strings(t.locale).error(code, message), ...withCause };
+  return { message: t.unknownError, ...withCause };
+}
+var Stopped = class extends Error {
+};
+function pastedName(file, next) {
+  const pasted = /^image\.(png|jpe?g|gif|webp|bmp|tiff?)$/iu.exec(file.name);
+  if (file.name && !pasted) return file.name;
+  const extension = pasted?.[1] ?? (file.type.startsWith("image/") ? file.type.slice(6).replace("jpeg", "jpg") : "bin");
+  return `pasted-${next()}.${extension}`;
+}
+var CardSession = class {
+  card;
+  /** The file picker behind the card's attach button; outside the card, which is rebuilt all the time. */
+  picker;
+  /**
+   * Tells screen readers that a button waits for its confirming click, or that a child is still
+   * opening; outside the card, so rebuilding the card does not take it away mid-sentence.
+   */
+  live;
+  #host;
+  #win;
+  #h;
+  #actions;
+  #cleanup = [];
+  /** The conversation on the card; null while it is closed. */
+  #threadId = null;
+  #expanded = /* @__PURE__ */ new Set();
+  /** While the card stays on screen, per conversation: the section open, and the lines cut after two lines shown in full. */
+  #sections = /* @__PURE__ */ new Map();
+  #opened = /* @__PURE__ */ new Map();
+  /** What the card shows now, to skip rebuilding it when nothing changed. */
+  #rendered = null;
+  /** Opening a child conversation from the card. */
+  #compose = COMPOSE_IDLE;
+  /** The files listed in #compose, by their id there. */
+  #files = /* @__PURE__ */ new Map();
+  #fileSeq = 0;
+  /** The file picker is open: the window has lost the focus to it, and the card stays. */
+  #picking = false;
+  #pickTimer;
+  /** Bumped when the card closes, which stops an upload under way. */
+  #uploadRun = 0;
+  #dragTimer;
+  #armTimer;
+  /**
+   * A child conversation codexhost had not answered for in time: what was asked, in which card. What
+   * was typed and attached stays until the conversation's view shows the child linked.
+   */
+  #awaiting = null;
+  /** A render put off while the user typed; done once the field loses focus. */
+  #renderLater = false;
+  /** What gets the focus back after the next render: the button of a line just opened or cut again. */
+  #refocus = null;
+  /** Summaries asked for from the card, by conversation, and when. */
+  #summarizing = /* @__PURE__ */ new Map();
+  /** The conversation whose summary was just refused: no model is set for its agent. Shown until the card closes. */
+  #summaryRefused = null;
+  /** A summary asked for that failed for another reason, and why. Shown until the card closes or the next try. */
+  #summaryFailed = null;
+  /** A change to a spin-off that did not go through, and why. */
+  #changeFailed = null;
+  #stopped = false;
+  constructor(host, card) {
+    this.#host = host;
+    this.card = card;
+    const doc = host.doc;
+    this.#win = doc.defaultView;
+    const h = this.#h = builder(doc);
+    this.picker = h("input", { class: "picker", attrs: { type: "file", multiple: "", hidden: "", tabindex: "-1", "aria-hidden": "true" } });
+    this.live = h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
+    this.#actions = {
+      open: (threadId, hostId) => this.#host.open(threadId, hostId),
+      expand: (what) => {
+        this.#expanded.add(what);
+        this.#host.redraw(false);
+      },
+      disclose: (section2) => this.#disclose(section2),
+      clip: (line) => {
+        const threadId = this.#threadId;
+        if (!threadId) return;
+        const opened = this.#opened.get(threadId) ?? /* @__PURE__ */ new Set();
+        if (!opened.delete(line)) opened.add(line);
+        if (opened.size) this.#opened.set(threadId, opened);
+        else this.#opened.delete(threadId);
+        this.#refocus = `[data-clip="${line}"]`;
+        this.#host.redraw(false);
+      },
+      // Let the link open first; the card has done its job.
+      followed: () => this.#host.followed(),
+      compose: (open) => {
+        clearTimeout(this.#armTimer);
+        this.#files.clear();
+        this.#setCompose({ ...COMPOSE_IDLE, open });
+        if (open) this.focusField();
+      },
+      // Typing changes nothing on screen; the text is kept for the next render.
+      type: (text) => {
+        this.#compose = { ...this.#compose, text };
+      },
+      attach: () => {
+        const threadId = this.#threadId;
+        if (!threadId || this.#compose.busy) return;
+        if (this.#remote(threadId)) {
+          this.#setCompose({ ...this.#compose, open: true, notice: this.#strings().remoteFiles });
+          return;
+        }
+        this.#picking = true;
+        clearTimeout(this.#pickTimer);
+        try {
+          this.picker.click();
+        } catch {
+          this.#picking = false;
+        }
+      },
+      detach: (fileId) => {
+        if (this.#compose.busy) return;
+        this.#files.delete(fileId);
+        const { notice: _notice, ...rest } = this.#compose;
+        this.#setCompose({ ...rest, files: rest.files.filter((file) => file.id !== fileId) });
+      },
+      spawn: (target, key) => this.#spawn(target, key),
+      keep: (spinoffId) => {
+        const threadId = this.#threadId;
+        if (threadId && !this.#compose.busy) this.#change({ op: "spinoffKeep", threadId, spinoffId });
+      },
+      dismiss: (spinoffId) => this.#dismiss(spinoffId),
+      seen: (refKey) => {
+        void Promise.resolve().then(() => this.#host.invoke("refs.seen", { key: refKey })).then(() => this.#host.refresh()).catch(() => void 0);
+      },
+      ...host.openFrom ? { openFrom: (ref) => this.#host.openFrom(ref) } : {},
+      summarize: () => this.#summarize()
+    };
+    this.#listen(this.picker, "change", () => {
+      this.#picking = false;
+      const files = [...this.picker.files ?? []];
+      this.picker.value = "";
+      this.#addFiles(files);
+    });
+    this.#listen(this.picker, "cancel", () => {
+      this.#picking = false;
+    });
+    if (this.#win)
+      this.#listen(this.#win, "focus", () => {
+        if (!this.#picking) return;
+        clearTimeout(this.#pickTimer);
+        this.#pickTimer = setTimeout(() => this.#picking = false, PICKER_GRACE_MS);
+      });
+    this.#listen(card, "paste", (event) => {
+      const files = [...event.clipboardData?.files ?? []];
+      if (!files.length || !this.#compose.open) return;
+      event.preventDefault();
+      this.#addFiles(files);
+    });
+    const dragging = (event) => {
+      const transfer = event.dataTransfer;
+      if (!transfer || !Array.from(transfer.types ?? []).includes("Files") || this.#compose.busy) return;
+      if (this.#threadId && this.#remote(this.#threadId)) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      transfer.dropEffect = "copy";
+      this.#host.keep();
+      card.setAttribute("data-dragging", this.#strings().dropHere);
+      clearTimeout(this.#dragTimer);
+      this.#dragTimer = setTimeout(() => card.removeAttribute("data-dragging"), 250);
+    };
+    this.#listen(card, "dragenter", dragging);
+    this.#listen(card, "dragover", dragging);
+    this.#listen(card, "drop", (event) => {
+      clearTimeout(this.#dragTimer);
+      card.removeAttribute("data-dragging");
+      const files = [...event.dataTransfer?.files ?? []];
+      if (!files.length) return;
+      event.preventDefault();
+      this.#addFiles(files);
+    });
+  }
+  #listen(target, type, listener) {
+    target.addEventListener(type, listener);
+    this.#cleanup.push(() => target.removeEventListener(type, listener));
+  }
+  #strings() {
+    return hoverStrings(this.#host.locale ?? hoverLocale(this.#host.doc));
+  }
+  /** The conversation on the card now. */
+  get threadId() {
+    return this.#threadId;
+  }
+  /** The card shows this conversation: switching to another starts afresh (its open section stays remembered). */
+  show(threadId) {
+    if (this.#threadId === threadId) return;
+    this.#threadId = threadId;
+    this.#expanded.clear();
+    this.#rendered = null;
+    clearTimeout(this.#armTimer);
+    this.#uploadRun += 1;
+    this.#files.clear();
+    this.#compose = COMPOSE_IDLE;
+    this.#awaiting = null;
+  }
+  /** The card is gone: what it held goes with it, and an upload under way stops. */
+  close() {
+    clearTimeout(this.#armTimer);
+    clearTimeout(this.#dragTimer);
+    this.card.removeAttribute("data-dragging");
+    this.#uploadRun += 1;
+    this.#files.clear();
+    this.#picking = false;
+    this.#compose = COMPOSE_IDLE;
+    this.#awaiting = null;
+    this.#say("");
+    this.#renderLater = false;
+    this.#summaryRefused = null;
+    this.#summaryFailed = null;
+    this.#changeFailed = null;
+    this.#sections.clear();
+    this.#opened.clear();
+    this.#expanded.clear();
+    this.#threadId = null;
+    this.#rendered = null;
+    this.card.replaceChildren();
+  }
+  stop() {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    this.#uploadRun += 1;
+    clearTimeout(this.#pickTimer);
+    clearTimeout(this.#dragTimer);
+    clearTimeout(this.#armTimer);
+    this.#files.clear();
+    for (const undo of this.#cleanup.splice(0)) undo();
+  }
+  /**
+   * The user is in the middle of a new problem: typing it, picking files for it or having added
+   * some, or opening the child conversation. The card stays with its conversation meanwhile.
+   */
+  holding() {
+    return this.#compose.busy || this.#picking || this.#compose.files.length > 0 || this.typing();
+  }
+  typing() {
+    const root = this.card.getRootNode();
+    const active = root.activeElement;
+    return active?.tagName === "INPUT" && this.card.contains(active);
+  }
+  focusField() {
+    const field = this.card.querySelector("input.compose-input");
+    if (field && !field.disabled) {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    }
+  }
+  /** The focus left the field: catch up on what changed meanwhile. */
+  flush() {
+    if (this.#stopped || !this.#renderLater || this.typing()) return;
+    this.#renderLater = false;
+    this.#host.redraw(false);
+  }
+  /** Says `text` to screen readers once; the same text again is not repeated. */
+  #say(text) {
+    if (this.live.textContent !== text) this.live.textContent = text;
+  }
+  /** Whether a conversation runs on another computer. */
+  #remote(threadId) {
+    return this.#host.onHost(threadId).hostId !== void 0;
+  }
+  /**
+   * Draws the card for `threadId` when what it shows changed. While the user types in it, only
+   * `force` does (a rebuild would take the field and the caret away); the rest waits for flush().
+   */
+  render(threadId, content, options = {}) {
+    this.show(threadId);
+    const typing = this.typing();
+    if (typing && !options.force) {
+      this.#renderLater = true;
+      return;
+    }
+    const view = content.kind === "view" ? content.view : void 0;
+    const t = this.#strings();
+    const compose2 = this.#compose;
+    const result = compose2.result;
+    const armed = compose2.armed;
+    this.#say(armed !== null && !compose2.busy ? t.armed(armed.startsWith("dismiss:") ? t.dismiss : t.spawnChild) : result && !result.ok && result.pending ? result.message : "");
+    const asked = this.#summarizing.get(threadId);
+    const waiting = asked !== void 0 && (view?.summary?.at ?? 0) < asked && Date.now() - asked < SUMMARY_WAIT_MS;
+    if (asked !== void 0 && !waiting) this.#summarizing.delete(threadId);
+    const summarizing = waiting || options.summarizing === true;
+    const refused = this.#summaryRefused === threadId;
+    const failed = this.#summaryFailed?.threadId === threadId ? this.#summaryFailed.failure : void 0;
+    const changeFailed = this.#changeFailed?.threadId === threadId ? this.#changeFailed.failure : void 0;
+    const remote = this.#remote(threadId);
+    const open = this.#sections.get(threadId) ?? null;
+    const opened = this.#opened.get(threadId) ?? /* @__PURE__ */ new Set();
+    const { text: _typed, ...shown } = compose2;
+    const key = JSON.stringify([
+      t.locale,
+      [...this.#expanded].sort(),
+      open,
+      [...opened].sort(),
+      shown,
+      summarizing,
+      refused,
+      failed ?? null,
+      changeFailed ?? null,
+      remote,
+      content,
+      options.news?.map((ref) => [ref.key, ref.activity, ref.origin?.threadId]) ?? null
+    ]);
+    if (this.#rendered?.threadId === threadId && this.#rendered.key === key) return;
+    const scroll = options.fromTop ? 0 : this.card.scrollTop;
+    const base = { h: this.#h, t, now: Date.now(), expanded: this.#expanded, actions: this.#actions, compose: compose2 };
+    let nodes;
+    try {
+      nodes = cardNodes(content, {
+        ...base,
+        open,
+        opened,
+        summarizing,
+        summaryRefused: refused,
+        ...failed ? { summaryFailed: failed } : {},
+        ...changeFailed ? { changeFailed } : {},
+        remote,
+        ...options.news ? { news: options.news } : {}
+      });
+    } catch (error) {
+      const failure = describeError(error, t);
+      nodes = cardNodes({ kind: "error", message: failure.message, ...failure.cause ? { cause: failure.cause } : {} }, base);
+    }
+    this.card.replaceChildren(...nodes);
+    fitCard(this.card, base);
+    this.card.scrollTop = scroll;
+    const refocus = this.#refocus;
+    this.#refocus = null;
+    if (refocus) this.card.querySelector(refocus)?.focus();
+    if (typing) this.focusField();
+    this.card.setAttribute("aria-label", view ? options.label?.(view.title) ?? view.title : t.loading);
+    this.card.setAttribute("data-thread", threadId);
+    if (content.kind === "loading") this.card.setAttribute("aria-busy", "true");
+    else this.card.removeAttribute("aria-busy");
+    this.#rendered = { threadId, key };
+  }
+  /** Opens a section of the disclosure row in place, closing the one open, or closes it; and brings it into view. */
+  #disclose(section2) {
+    const threadId = this.#threadId;
+    if (!threadId) return;
+    const opening = this.#sections.get(threadId) !== section2;
+    if (opening) this.#sections.set(threadId, section2);
+    else this.#sections.delete(threadId);
+    this.#host.redraw(false);
+    if (opening) this.#reveal(section2);
+  }
+  /** Scrolls the card (not the page) so the section just opened shows, as far as it fits below the row that opened it. */
+  #reveal(section2) {
+    const node = this.card.querySelector(`[data-section="${section2}"]`);
+    if (!node) return;
+    const card = this.card.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    const below = box.bottom - card.bottom;
+    if (below > 0) this.card.scrollTop += Math.max(0, Math.min(below + 8, box.top - card.top - 8));
+  }
+  #summarize() {
+    const threadId = this.#threadId;
+    if (!threadId) return;
+    this.#summaryRefused = null;
+    this.#summaryFailed = null;
+    this.#summarizing.set(threadId, Date.now());
+    this.#host.redraw(true);
+    void Promise.resolve().then(() => this.#host.invoke("summarize", { threadId, ...this.#host.onHost(threadId) })).catch((error) => {
+      this.#summarizing.delete(threadId);
+      const code = errorCodeOf(error);
+      if (this.#threadId === threadId) {
+        if (code === "NO_SUMMARIZER") this.#summaryRefused = threadId;
+        else if (isErrorCode(code)) this.#summaryFailed = { threadId, failure: describeError(error, this.#strings()) };
+      }
+      this.#host.redraw(true);
+    });
+  }
+  /** Handles a spin-off here or drops it; a failure is said on the card. */
+  #change(params) {
+    const threadId = params.threadId;
+    this.#changeFailed = null;
+    void Promise.resolve().then(() => this.#host.mutate(params)).catch((error) => {
+      if (this.#threadId !== threadId) return;
+      const t = this.#strings();
+      const failure = describeError(error, t);
+      const named = isErrorCode(errorCodeOf(error));
+      this.#changeFailed = { threadId, failure: named ? failure : { ...failure, message: t.changeFailed(failure.message) } };
+      this.#host.redraw(true);
+    });
+  }
+  /** Arms a button for a few seconds: it waits for its confirming second click. */
+  #arm(key) {
+    clearTimeout(this.#armTimer);
+    const { result: _previous, ...rest } = this.#compose;
+    this.#setCompose({ ...rest, armed: key });
+    this.#armTimer = setTimeout(() => {
+      if (this.#compose.armed === key && !this.#compose.busy) this.#setCompose({ ...this.#compose, armed: null });
+    }, CONFIRM_MS);
+  }
+  /** Dropping a spin-off cannot be undone: the first click arms the button, a second one drops it. */
+  #dismiss(spinoffId) {
+    const threadId = this.#threadId;
+    if (!threadId || this.#compose.busy) return;
+    const key = `dismiss:${spinoffId}`;
+    if (this.#compose.armed !== key) {
+      this.#arm(key);
+      return;
+    }
+    clearTimeout(this.#armTimer);
+    this.#setCompose({ ...this.#compose, armed: null });
+    this.#change({ op: "spinoffDismiss", threadId, spinoffId });
+  }
+  #setCompose(next) {
+    this.#compose = next;
+    this.#host.redraw(true);
+  }
+  /** Adds picked, pasted or dropped files to the new problem, opening its field if need be. */
+  #addFiles(list) {
+    const threadId = this.#threadId;
+    if (!threadId || this.#compose.busy || !list.length) return;
+    const t = this.#strings();
+    if (this.#remote(threadId)) {
+      const { result: _result2, ...rest2 } = this.#compose;
+      const opening2 = !rest2.open;
+      this.#setCompose({ ...rest2, open: true, notice: t.remoteFiles });
+      if (opening2) this.focusField();
+      return;
+    }
+    const files = [...this.#compose.files];
+    let total = files.reduce((sum, file) => sum + file.size, 0);
+    let pasted = files.filter((file) => /^pasted-\d+\./u.test(file.name)).length;
+    let notice;
+    for (const file of list) {
+      if (files.length >= ATTACH_MAX_FILES) {
+        notice = t.tooMany(ATTACH_MAX_FILES);
+        break;
+      }
+      const name = pastedName(file, () => ++pasted);
+      if (file.size > ATTACH_MAX_FILE_BYTES) notice = t.tooLarge(name, formatSize(ATTACH_MAX_FILE_BYTES));
+      else if (total + file.size > ATTACH_MAX_TOTAL_BYTES) notice = t.tooMuch(formatSize(ATTACH_MAX_TOTAL_BYTES));
+      else {
+        const id = `f${++this.#fileSeq}`;
+        this.#files.set(id, file);
+        files.push({ id, name, size: file.size, kind: attachmentKind(name, file.type) });
+        total += file.size;
+      }
+    }
+    const { result: _result, notice: _notice, ...rest } = this.#compose;
+    const opening = !rest.open;
+    this.#setCompose({ ...rest, open: true, files, armed: null, ...notice ? { notice } : {} });
+    if (opening) this.focusField();
+  }
+  /** Sends the files of the new problem to the backend, keeping the button's percentage current. */
+  async #upload(files, run) {
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    let sent = 0;
+    let shown = 0;
+    const ids = [];
+    for (const pending of files) {
+      const file = this.#files.get(pending.id);
+      if (!file) throw new Stopped();
+      const id = await uploadFile(this.#host.invoke.bind(this.#host), file, pending.name, (bytes) => {
+        if (run !== this.#uploadRun) throw new Stopped();
+        sent += bytes;
+        const percent = total ? Math.min(99, Math.floor(sent / total * 100)) : 99;
+        if (percent !== shown) {
+          shown = percent;
+          this.#setCompose({ ...this.#compose, uploading: percent });
+        }
+      });
+      if (run !== this.#uploadRun) throw new Stopped();
+      ids.push(id);
+    }
+    return ids;
+  }
+  /**
+   * A child codexhost had not answered for in time shows up in its parent's view, linked: the card
+   * says it opened, and what was typed and attached for it goes, as when codexhost answers at once.
+   */
+  linked(threadId, view) {
+    const awaiting = this.#awaiting;
+    if (!awaiting || awaiting.threadId !== threadId) return;
+    const { target } = awaiting;
+    let text = "";
+    try {
+      text = cleanText(target.text);
+    } catch {
+    }
+    const spinoff = view.spinoffs.find(
+      (item) => item.state === "spawned" && item.childThreadId && ("spinoffId" in target ? item.id === target.spinoffId : item.text === text)
+    );
+    if (!spinoff?.childThreadId) return;
+    this.#awaiting = null;
+    if (this.#threadId !== threadId || awaiting.run !== this.#uploadRun) return;
+    const childHost = this.#host.onHost(threadId).hostId;
+    const opened = { ok: true, childThreadId: spinoff.childThreadId, title: target.text, ...childHost ? { hostId: childHost } : {} };
+    if ("spinoffId" in target) {
+      const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
+      this.#compose = { ...rest, busy: false, armed: null, result: opened };
+    } else {
+      this.#files.clear();
+      this.#compose = { ...COMPOSE_IDLE, result: opened };
+    }
+  }
+  /** The first click arms the button for a few seconds; a second click opens the child conversation. */
+  #spawn(target, key) {
+    const threadId = this.#threadId;
+    if (!threadId || this.#compose.busy) return;
+    clearTimeout(this.#armTimer);
+    if (this.#compose.armed !== key) {
+      this.#arm(key);
+      return;
+    }
+    const host = this.#host.onHost(threadId);
+    const files = "spinoffId" in target || host.hostId ? [] : this.#compose.files;
+    const run = this.#uploadRun;
+    const { notice: _notice, ...composing } = this.#compose;
+    this.#setCompose({ ...composing, busy: true, ...files.length ? { uploading: 0 } : {} });
+    Promise.resolve().then(() => files.length ? this.#upload(files, run) : []).then((attachments) => {
+      if (attachments.length) {
+        const { uploading: _done, ...rest } = this.#compose;
+        this.#setCompose(rest);
+      }
+      const params = "spinoffId" in target ? { threadId, spinoffId: target.spinoffId, ...host } : { threadId, text: target.text, ...attachments.length ? { attachments } : {}, ...host };
+      return this.#host.invoke("spawn", params);
+    }).then((result) => {
+      const answer = result;
+      const childThreadId = answer?.childThreadId;
+      if (typeof childThreadId !== "string" || !childThreadId) throw new Said(this.#strings().badResponse);
+      if (this.#threadId !== threadId || run !== this.#uploadRun) return;
+      this.#awaiting = null;
+      const childHost = typeof answer?.hostId === "string" ? answer.hostId : host.hostId;
+      const opened = { ok: true, childThreadId, title: target.text, ...childHost ? { hostId: childHost } : {} };
+      if ("spinoffId" in target) {
+        const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
+        this.#setCompose({ ...rest, busy: false, armed: null, result: opened });
+      } else {
+        this.#files.clear();
+        this.#setCompose({ ...COMPOSE_IDLE, result: opened });
+      }
+    }).catch((error) => {
+      if (error instanceof Stopped || this.#threadId !== threadId || run !== this.#uploadRun) return;
+      const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
+      if (errorCodeOf(error) === "PENDING") {
+        this.#awaiting = { threadId, target, run };
+        this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, pending: true, message: this.#strings().spawnPending } });
+        return;
+      }
+      this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, ...describeError(error, this.#strings()) } });
+    }).finally(() => {
+      void this.#host.refresh();
+      this.#host.settled();
+    });
+  }
+};
+
+// src/ui/tokens.ts
+var LIGHT = {
+  bg: "#f4f4f1",
+  page: "#ebebe7",
+  fg: "#1f2328",
+  muted: "#5b6673",
+  faint: "#97a0ab",
+  line: "#dad9d3",
+  hover: "#e9e9e4",
+  accent: "#0e728e",
+  "accent-fill": "#0891b2",
+  "accent-soft": "rgba(8,145,178,.10)",
+  ok: "#2f7d4f",
+  warn: "#8f5f00",
+  danger: "#b3403a",
+  merged: "#7d56c2",
+  shadow: "0 8px 24px rgba(15,23,42,.10)",
+  surface: "#f4f4f1",
+  canvas: "#f4f4f1",
+  field: "#f4f4f1",
+  blur: "none"
+};
+var DARK = {
+  bg: "#21252b",
+  page: "#282c34",
+  fg: "#dcdfe4",
+  muted: "#9aa2b1",
+  faint: "#6b7280",
+  line: "#3a3f4b",
+  hover: "#2c313a",
+  accent: "#5cc8d6",
+  "accent-fill": "#3c9fb0",
+  "accent-soft": "rgba(60,159,176,.14)",
+  ok: "#98c379",
+  warn: "#e5c07b",
+  danger: "#e06c75",
+  merged: "#c678dd",
+  shadow: "0 8px 24px rgba(0,0,0,.35)",
+  surface: "#21252b",
+  canvas: "#21252b",
+  field: "#21252b",
+  blur: "none"
+};
+var ACCENT_SETS = {
+  cyan: {
+    light: { accent: "#0e728e", "accent-fill": "#0891b2", "accent-soft": "rgba(8,145,178,.10)" },
+    dark: { accent: "#5cc8d6", "accent-fill": "#3c9fb0", "accent-soft": "rgba(60,159,176,.14)" }
+  },
+  blue: {
+    light: { accent: "#2a5db0", "accent-fill": "#3b78d8", "accent-soft": "rgba(59,120,216,.10)" },
+    dark: { accent: "#7fb2f5", "accent-fill": "#5a94e0", "accent-soft": "rgba(90,148,224,.14)" }
+  },
+  ink: {
+    light: { accent: "#6a4fb3", "accent-fill": "#2b3037", "accent-soft": "rgba(106,79,179,.10)" },
+    dark: { accent: "#b69cf0", "accent-fill": "#c9cdd4", "accent-soft": "rgba(182,156,240,.14)" }
+  },
+  amber: {
+    light: { accent: "#a04a12", "accent-fill": "#c8611b", "accent-soft": "rgba(200,97,27,.10)" },
+    dark: { accent: "#f0a56b", "accent-fill": "#d98545", "accent-soft": "rgba(217,133,69,.14)" }
+  }
+};
+var GLASS = {
+  light: {
+    surface: "rgba(244,244,241,.82)",
+    canvas: "transparent",
+    field: "rgba(31,35,40,.04)",
+    blur: "blur(20px) saturate(1.4)",
+    hover: "rgba(31,35,40,.05)",
+    line: "rgba(31,35,40,.12)",
+    page: "rgba(31,35,40,.05)"
+  },
+  dark: {
+    surface: "rgba(33,37,43,.92)",
+    canvas: "transparent",
+    field: "rgba(220,223,228,.05)",
+    blur: "blur(20px) saturate(1.4)",
+    hover: "rgba(220,223,228,.06)",
+    line: "rgba(220,223,228,.12)",
+    page: "rgba(220,223,228,.06)"
+  }
+};
+var GLASS_TOKENS = Object.keys(GLASS.light);
+var MONO = 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace';
+var SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+var GLASS_SUPPORTS = "@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))";
+var SOLID_MEDIA = "@media (prefers-reduced-transparency: reduce)";
+var declarations = (values, indent) => Object.entries(values).map(([name, value]) => `${indent}--sb-${name}: ${value};`).join("\n");
+var block = (selector, values, indent = "", extra = "") => `${indent}${selector} {
+${declarations(values, `${indent}  `)}${extra}
+${indent}}
+`;
+var pick = (tokens, names) => Object.fromEntries(names.map((name) => [name, tokens[name]]));
+function tokenCss(root = ".root") {
+  const dark = `${root}[data-scheme="dark"]`;
+  const on = ':not([data-glass="off"])';
+  return [
+    block(root, LIGHT, "", `
+  --sb-mono: ${MONO};
+  --sb-sans: ${SANS};`),
+    block(dark, DARK),
+    ...Object.keys(ACCENT_SETS).filter((accent) => accent !== "cyan").flatMap((accent) => [block(`${root}[data-accent="${accent}"]`, ACCENT_SETS[accent].light), block(`${dark}[data-accent="${accent}"]`, ACCENT_SETS[accent].dark)]),
+    `${GLASS_SUPPORTS} {
+${block(`${root}${on}`, GLASS.light, "  ")}${block(`${dark}${on}`, GLASS.dark, "  ")}}
+`,
+    `${SOLID_MEDIA} {
+${block(`${root}${on}`, pick(LIGHT, GLASS_TOKENS), "  ")}${block(`${dark}${on}`, pick(DARK, GLASS_TOKENS), "  ")}}
+`
+  ].join("");
+}
+function accentOf(value) {
+  return value === "blue" || value === "ink" || value === "amber" ? value : "cyan";
+}
+function applyLook(root, settings) {
+  const accent = accentOf(settings?.accent);
+  if (root.getAttribute("data-accent") !== accent) root.setAttribute("data-accent", accent);
+  const glass = settings?.glass === false ? "off" : "on";
+  if (root.getAttribute("data-glass") !== glass) root.setAttribute("data-glass", glass);
+}
+
+// src/ui/hover/styles.ts
+var CARD_CSS = `
+.card {
+  box-sizing: border-box;
+  padding: 14px 14px 0;
+  border: 1px solid var(--sb-line);
+  border-radius: 6px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font-family: var(--sb-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+.card button {
+  font: inherit;
+  color: inherit;
+}
+
+.card :is(button, a, input):focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 1px;
+}
+
+.card .title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* A line that wraps to two at most (the title, the rows of the glance). */
+.card .clip-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card .clip-text.open {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: none;
+}
+
+/* Still cut after two lines: the line is the button that opens it in full in place, and cuts it again. */
+.card button.clip {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card button.clip:hover .clip-text {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* Beside a cut title of a row that opens a conversation: shows the title in full. */
+.card button.clip-more {
+  flex: none;
+  margin-left: 4px;
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  color: var(--sb-accent);
+  font: 11.5px/20px var(--sb-mono);
+  cursor: pointer;
+}
+
+.card .meta,
+.card .host {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  margin-top: 5px;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+.card .host {
+  margin-top: 1px;
+}
+
+.card .sep {
+  color: var(--sb-faint);
+}
+
+.card .state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.card .state[data-state="running"] {
+  color: var(--sb-accent);
+}
+
+.card .state[data-state="waiting"] {
+  color: var(--sb-warn);
+}
+
+.card .state[data-state="done"] {
+  color: var(--sb-ok);
+}
+
+/* A failed last turn, and a card that could not read its conversation. */
+.card .state[data-state="failed"],
+.card .state[data-state="error"] {
+  color: var(--sb-danger);
+}
+
+/* The state's glyph takes its state's colour, not the muted one of the list glyphs (.card .g). */
+.card .state .g {
+  color: inherit;
+}
+
+/* The 3\xD73 dot matrix beside a running or summarizing state: a few squares stepping round the ring. */
+.dots {
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: repeat(3, 3px);
+  grid-auto-rows: 3px;
+  gap: 1.5px;
+  --on: var(--sb-accent);
+}
+
+.state[data-state="summarizing"] .dots {
+  --on: var(--sb-muted);
+}
+
+.dots i {
+  width: 3px;
+  height: 3px;
+  background-color: var(--sb-faint);
+  opacity: 0.45;
+}
+
+.dots i:is([data-i="0"], [data-i="3"], [data-i="4"], [data-i="7"], [data-i="8"]) {
+  background-color: var(--on);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dots i {
+    animation: sb-dot 1.2s steps(1, end) infinite;
+  }
+  .dots i[data-i="4"] {
+    animation: none;
+  }
+  .dots i[data-i="1"] { animation-delay: -1.05s; }
+  .dots i[data-i="2"] { animation-delay: -0.9s; }
+  .dots i[data-i="5"] { animation-delay: -0.75s; }
+  .dots i[data-i="8"] { animation-delay: -0.6s; }
+  .dots i[data-i="7"] { animation-delay: -0.45s; }
+  .dots i[data-i="6"] { animation-delay: -0.3s; }
+  .dots i[data-i="3"] { animation-delay: -0.15s; }
+}
+
+@keyframes sb-dot {
+  0% {
+    background-color: var(--on);
+    opacity: 1;
+  }
+  33% {
+    background-color: var(--sb-faint);
+    opacity: 0.45;
+  }
+}
+
+/* The computer a conversation on another computer runs on, and whether it is connected. */
+.card .host::before {
+  content: "\u25CB";
+}
+
+.card .host[data-state="connected"]::before {
+  content: "\u25CF";
+  color: var(--sb-ok);
+}
+
+.card .host[data-state="connecting"]::before {
+  content: "\u25D0";
+  color: var(--sb-warn);
+}
+
+.card .host:is([data-state="auth-error"], [data-state="offline"])::before {
+  content: "\u2715";
+  color: var(--sb-danger);
+}
+
+.card .host-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- rail and glance */
+
+.card .rail {
+  height: 2px;
+  margin: 9px 0 11px;
+  background: var(--sb-line);
+}
+
+.card .rail > b {
+  display: block;
+  height: 2px;
+  background-color: var(--sb-accent-fill);
+}
+
+.card .head + .glance {
+  margin-top: 10px;
+}
+
+.card .glance {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 4px;
+  margin: 0;
+}
+
+/* A field label: mono, in the highlight, never the colour and weight of what it labels. */
+.card .glance dt {
+  color: var(--sb-accent);
+  font: 11.5px/20px var(--sb-mono);
+}
+
+.card .glance dd {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  margin: 0;
+  color: var(--sb-fg);
+  line-height: 20px;
+}
+
+.card .glance dd > :is(.clip-text, button.clip) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The current milestone: bold, in the highlight; the task after it in the text colour. */
+.card .now-title {
+  color: var(--sb-accent);
+  font-weight: 600;
+}
+
+.card .now-task {
+  color: var(--sb-fg);
+}
+
+.card .now-task::before {
+  content: " \xB7 ";
+}
+
+.card .glance .t {
+  margin-left: 6px;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+}
+
+.card button.rel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card button.rel:hover .rel-title {
+  text-decoration: underline;
+}
+
+.card .rel-title {
+  min-width: 0;
+}
+
+.card .g {
+  flex: none;
+  color: var(--sb-muted);
+  font-family: var(--sb-mono);
+}
+
+.card .g[data-status="running"] {
+  color: var(--sb-accent);
+}
+
+.card .g[data-status="waiting"] {
+  color: var(--sb-warn);
+}
+
+.card .g[data-status="failed"] {
+  color: var(--sb-danger);
+}
+
+/* ---------------------------------------------------------------- news band and spin-offs */
+
+.card .news {
+  margin: 11px -14px 0;
+  padding: 6px 14px;
+  background: var(--sb-accent-soft);
+}
+
+.card .news-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.pix {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background-color: var(--sb-accent);
+}
+
+.card .news-ref {
+  flex: none;
+  color: var(--sb-fg);
+  font: 600 12px var(--sb-mono);
+  text-decoration: none;
+}
+
+.card .news-ref:hover {
+  text-decoration: underline;
+}
+
+.card .news-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .news-age {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+}
+
+.card .news-more {
+  margin: 0 0 2px 14px;
+}
+
+.card .spinoffs {
+  margin-top: 10px;
+}
+
+.card .spinoff + .spinoff {
+  margin-top: 6px;
+}
+
+.card .spinoff-line {
+  display: grid;
+  grid-template-columns: 18px max-content minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: baseline;
+}
+
+.card .spinoff-label {
+  color: var(--sb-accent);
+  font: 11.5px var(--sb-mono);
+}
+
+.card .spinoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 0 24px;
+}
+
+/* ---------------------------------------------------------------- buttons */
+
+.card .btn {
+  box-sizing: border-box;
+  padding: 4px 7px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--sb-fg);
+  font: 11.5px/1 var(--sb-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.card .btn:hover:not(:disabled) {
+  background: var(--sb-hover);
+}
+
+.card .btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.card .btn.spawn {
+  border-color: var(--sb-accent);
+  color: var(--sb-accent);
+}
+
+/* Waiting for the confirming click: the words say so, the border marks it. */
+.card .btn[data-confirm] {
+  border-color: var(--sb-warn);
+  color: var(--sb-fg);
+}
+
+.card .btn.dismiss[data-confirm] {
+  border-color: var(--sb-danger);
+}
+
+.card button.link,
+.card button.more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sb-accent);
+  font: 11.5px/1.5 var(--sb-mono);
+  cursor: pointer;
+}
+
+.card button.link:disabled,
+.card button.more:disabled {
+  color: var(--sb-muted);
+  cursor: default;
+}
+
+.card button.link:hover:not(:disabled),
+.card button.more:hover {
+  text-decoration: underline;
+}
+
+/* ---------------------------------------------------------------- disclosure row and its sections */
+
+.card .more-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 11px;
+}
+
+.card button.disclose {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.card button.disclose:hover,
+.card button.disclose[aria-expanded="true"] {
+  color: var(--sb-fg);
+}
+
+.card button.disclose .count {
+  color: var(--sb-fg);
+  font-weight: 400;
+}
+
+/* "PR/Issue N" while any of them has news not seen yet: the square before it, all in the highlight. */
+.card button.disclose[data-news],
+.card button.disclose[data-news] .count {
+  color: var(--sb-accent);
+}
+
+.card button.disclose .pix {
+  align-self: center;
+}
+
+.card .section {
+  margin-top: 6px;
+}
+
+.card .section > button.more {
+  margin: 0 0 2px 18px;
+}
+
+.card .tree,
+.card .tasks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card .tree {
+  font-size: 12.5px;
+}
+
+.card .ms,
+.card .task {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  padding: 1.5px 0;
+}
+
+.card .mark {
+  color: var(--sb-muted);
+  font: 12px/1.6 var(--sb-mono);
+}
+
+.card .ms[data-state="done"] > .mark,
+.card .task[data-kind="done"] > .mark {
+  color: var(--sb-ok);
+}
+
+.card .ms[data-state="current"] > .mark,
+.card .task:is([data-kind="now"], [data-kind="child"]) > .mark {
+  color: var(--sb-accent);
+}
+
+.card .ms-title {
+  line-height: 1.6;
+}
+
+/* The current milestone, as after \u73B0\u5728: bold, in the highlight. */
+.card .ms[data-state="current"] .ms-title {
+  color: var(--sb-accent);
+  font-weight: 600;
+}
+
+.card .ms[data-state="planned"] .ms-title,
+.card .task[data-kind="done"],
+.card .task[data-kind="open"] {
+  color: var(--sb-muted);
+}
+
+.card .task-text {
+  line-height: 1.6;
+}
+
+.card button.task-child {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--sb-accent);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.card button.task-child:hover {
+  text-decoration: underline;
+}
+
+.card button.child,
+.card a.ref-link {
+  display: flex;
+  gap: 8px;
+  width: calc(100% + 12px);
+  box-sizing: border-box;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.card button.child {
+  align-items: flex-start;
+}
+
+.card a.ref-link {
+  align-items: baseline;
+  font-size: 12.5px;
+}
+
+.card button.child:hover,
+.card a.ref-link:hover {
+  background: var(--sb-hover);
+}
+
+/* A PR or issue with news not seen yet: what happened, how long ago, and "Got it", under it. */
+.card .ref-news {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px 12px;
+  font-size: 12px;
+}
+
+.card .ref-what {
+  flex: 1;
+  min-width: 0;
+  color: var(--sb-fg);
+}
+
+.card .ref-age {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+}
+
+.card button.child .g {
+  line-height: 20px;
+}
+
+.card .child-body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Two lines at most; what is cut is one click away (the child conversation, the PR on GitHub). */
+.card .child-title,
+.card .ref-title {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card .child-title {
+  font-weight: 500;
+}
+
+.card .child-meta {
+  overflow: hidden;
+  color: var(--sb-muted);
+  font: 11px/1.5 var(--sb-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .ref-number {
+  flex: none;
+  color: var(--sb-accent);
+  font: 12px var(--sb-mono);
+}
+
+.card .ref-title {
+  flex: 1;
+}
+
+/* A state is a word in grey with a glyph in its color: legible on a hovered row in either scheme. */
+.card .ref-state {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+  white-space: nowrap;
+}
+
+.card .ref-state::before {
+  content: "\u25CB ";
+}
+
+.card .ref-state[data-state="open"]::before {
+  content: "\u25CF ";
+  color: var(--sb-ok);
+}
+
+.card .ref-state[data-state="merged"]::before {
+  content: "\u25CF ";
+  color: var(--sb-merged);
+}
+
+.card .ref-state[data-state="closed"]::before {
+  content: "\u2715 ";
+  color: var(--sb-danger);
+}
+
+/* ---------------------------------------------------------------- a new child conversation */
+
+.card .compose {
+  margin-top: 10px;
+}
+
+.card .compose-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--sb-danger);
+  font-size: 12px;
+}
+
+.card .compose-result[data-ok] {
+  color: var(--sb-ok);
+}
+
+.card .compose-result[data-pending] {
+  color: var(--sb-muted);
+}
+
+.card .compose-result .btn {
+  margin-left: auto;
+}
+
+.card .compose-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card .compose-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  outline: none;
+  background: var(--sb-field);
+  color: var(--sb-fg);
+  font: 13px var(--sb-sans);
+}
+
+.card .compose-input::placeholder {
+  color: var(--sb-muted);
+}
+
+.card .compose-input:focus,
+.card .compose-input:focus-visible {
+  border-color: var(--sb-accent);
+  outline: none;
+  box-shadow: 0 0 0 1px var(--sb-accent);
+}
+
+.card .btn.attach {
+  flex: none;
+  height: 28px;
+}
+
+.card .attachments {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card .attachment {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--sb-line);
+  font-size: 12px;
+}
+
+.card .attachment-icon {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+}
+
+.card .attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .attachment-size {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11px var(--sb-mono);
+}
+
+.card .attachment-remove {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--sb-muted);
+  font-size: 14px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.card .attachment-remove:hover:not(:disabled) {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.card .attachment-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.card .compose-notice {
+  margin-top: 5px;
+  color: var(--sb-muted);
+  font-size: 11.5px;
+}
+
+.card .compose-buttons {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* Files dragged over the card: they can be dropped anywhere on it. */
+.card[data-dragging] {
+  outline: 1px dashed var(--sb-accent);
+  outline-offset: -4px;
+}
+
+.card[data-dragging]::after {
+  content: attr(data-dragging);
+  position: sticky;
+  bottom: 0;
+  display: block;
+  margin: 8px -14px 0;
+  padding: 7px 14px;
+  background: linear-gradient(var(--sb-accent-soft), var(--sb-accent-soft)), var(--sb-bg);
+  color: var(--sb-fg);
+  font: 11.5px var(--sb-mono);
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------- footer, notes, loading */
+
+/*
+ * One line at every width: "+ Child" and "\u21BB Summarize" keep their own; the tags take what is left,
+ * cut as a whole with an ellipsis (fitCard leaves them out below about six characters).
+ */
+.card .foot {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  margin: 12px -14px 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--sb-line);
+  color: var(--sb-muted);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+.card .foot > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.card .foot .tags {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--sb-muted);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .foot .tag + .tag {
+  margin-left: 6px;
+}
+
+
+.card .note {
+  padding: 6px 0 12px;
+  color: var(--sb-muted);
+  font-size: 12.5px;
+}
+
+.card .note.error {
+  padding-top: 2px;
+}
+
+.card .bone {
+  display: block;
+  height: 10px;
+  margin: 5px 0;
+  background: var(--sb-line);
+}
+
+.card .skeleton.head .title .bone {
+  height: 14px;
+  margin: 3px 0;
+}
+
+.card .skeleton.glance dt .bone {
+  width: 24px;
+}
+
+.card .skeleton.foot,
+.card .skeleton.more-row {
+  display: block;
+}
+
+/* Read by screen readers, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+`;
+var HOVER_CSS = `
+:host {
+  all: initial;
+}
+
+${tokenCss(".root")}
+.root {
+  color: var(--sb-fg);
+  font-family: var(--sb-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------------------------------------------------------------- the card's place */
+
+/* Above the news squares of the rows it may cover (in a window so narrow it sits over the sidebar). */
+.card {
+  position: fixed;
+  z-index: 2;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  max-height: 70vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+${CARD_CSS}
+/* ---------------------------------------------------------------- news on the rows and at the top */
+
+/* A 6 px square in the strip left of the row's icon: GitHub news about a PR or issue this conversation started. */
+.news-marker {
+  position: fixed;
+  z-index: 1;
+  width: 6px;
+  height: 6px;
+  background-color: var(--sb-accent);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+/* "\u25A0 N" at the top of the sidebar: news whose conversation has no row in sight. */
+.summary {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  color: var(--sb-accent);
+  font: 11.5px/1 var(--sb-mono);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.summary:hover,
+.summary[aria-expanded="true"] {
+  border-color: var(--sb-accent);
+}
+
+.summary:focus-visible,
+.news-list .btn:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 1px;
+}
+
+/* The list it opens. */
+.news-list {
+  position: fixed;
+  box-sizing: border-box;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  max-height: min(60vh, 420px);
+  padding: 8px 12px 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--sb-line);
+  border-radius: 6px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  overflow-wrap: anywhere;
+  cursor: default;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.news-list .section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 2px;
+  color: var(--sb-accent);
+  font: 11.5px/1.5 var(--sb-mono);
+}
+
+.news-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.news-item {
+  padding: 7px 0;
+}
+
+.news-item + .news-item {
+  border-top: 1px solid var(--sb-line);
+}
+
+.news-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.news-item-head .ref-number {
+  flex: none;
+  color: var(--sb-accent);
+  font: 12px var(--sb-mono);
+}
+
+.news-item-head .ref-title {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.news-item-meta {
+  margin-top: 2px;
+  color: var(--sb-muted);
+  font: 11px/1.5 var(--sb-mono);
+}
+
+.news-item-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.news-list .btn {
+  padding: 4px 7px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--sb-fg);
+  font: 11.5px/1 var(--sb-mono);
+  cursor: pointer;
+}
+
+.news-list .btn:hover {
+  background: var(--sb-hover);
+}
+`;
 
 // src/ui/theme.ts
 function parseColor(value) {
@@ -569,26 +3089,188 @@ function watchScheme(doc, onChange) {
 }
 
 // src/ui/capsule.ts
-var css = true ? ':host {\n  all: initial;\n}\n\n/*\n * Text reads at 4.5:1 or more in both schemes, also on the hover, accent and amber tints: hence\n * the faint grey close to the muted one, and --cxm-accent-text for accent text on an accent tint.\n */\n.root {\n  --cxm-bg: rgba(255, 255, 255, 0.92);\n  --cxm-bg-solid: #ffffff;\n  --cxm-fg: #1f2328;\n  --cxm-muted: #626a75;\n  --cxm-faint: #646b75;\n  --cxm-border: rgba(15, 23, 42, 0.12);\n  --cxm-hover: rgba(15, 23, 42, 0.055);\n  --cxm-accent: #2563eb;\n  --cxm-accent-text: #1d4ed8;\n  --cxm-accent-soft: rgba(37, 99, 235, 0.1);\n  --cxm-amber: #a35a06;\n  --cxm-amber-dot: #f59e0b;\n  --cxm-amber-soft: rgba(245, 158, 11, 0.13);\n  --cxm-amber-line: rgba(245, 158, 11, 0.45);\n  --cxm-ok: #15803d;\n  --cxm-danger: #c42b2b;\n  --cxm-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.12);\n  position: relative;\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;\n  font-size: 13px;\n  line-height: 1.45;\n  color: var(--cxm-fg);\n  text-align: left;\n  -webkit-font-smoothing: antialiased;\n}\n\n.root[data-scheme="dark"] {\n  --cxm-bg: rgba(38, 39, 43, 0.9);\n  --cxm-bg-solid: #26272b;\n  --cxm-fg: #e8e8ea;\n  --cxm-muted: #a3a7ae;\n  --cxm-faint: #9ba0a7;\n  --cxm-border: rgba(255, 255, 255, 0.13);\n  --cxm-hover: rgba(255, 255, 255, 0.07);\n  --cxm-accent: #7aa7ff;\n  --cxm-accent-text: #7aa7ff;\n  --cxm-accent-soft: rgba(122, 167, 255, 0.12);\n  --cxm-amber: #f5bd5a;\n  --cxm-amber-dot: #f5a524;\n  --cxm-amber-soft: rgba(245, 165, 36, 0.14);\n  --cxm-amber-line: rgba(245, 165, 36, 0.45);\n  --cxm-ok: #5bd18b;\n  --cxm-danger: #ff7b72;\n  --cxm-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.38);\n}\n\n.root[hidden] {\n  display: none;\n}\n\n/* Read by screen readers, not shown. */\n.sr-only {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  white-space: nowrap;\n}\n\n/* ---------------------------------------------------------------- capsule */\n\n.capsule {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: min(660px, calc(100vw - 24px));\n  height: 30px;\n  padding: 0 10px;\n  border: 1px solid var(--cxm-border);\n  border-radius: 15px;\n  background: var(--cxm-bg);\n  box-shadow: var(--cxm-shadow);\n  -webkit-backdrop-filter: saturate(1.5) blur(14px);\n  backdrop-filter: saturate(1.5) blur(14px);\n  color: var(--cxm-fg);\n  font-size: 12.5px;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  -webkit-user-select: none;\n  touch-action: none;\n  outline: none;\n  transition: box-shadow 0.15s ease, border-color 0.15s ease;\n}\n\n.capsule:hover,\n.capsule:focus-visible {\n  border-color: var(--cxm-faint);\n}\n\n.capsule:focus-visible {\n  box-shadow: 0 0 0 3px var(--cxm-accent-soft), var(--cxm-shadow);\n}\n\n.capsule[data-drift] {\n  border-color: var(--cxm-amber-line);\n  background: linear-gradient(var(--cxm-amber-soft), var(--cxm-amber-soft)), var(--cxm-bg);\n}\n\n.capsule[data-empty] {\n  gap: 4px;\n  padding: 0 11px 0 9px;\n  color: var(--cxm-muted);\n}\n\n.root[data-dragging] .capsule {\n  cursor: grabbing;\n}\n\n.dot {\n  flex: none;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: var(--cxm-accent);\n}\n\n.dot[data-tone="drift"] {\n  background: var(--cxm-amber-dot);\n}\n\n.dot[data-tone="muted"] {\n  background: var(--cxm-faint);\n}\n\n.capsule .label {\n  flex: none;\n  color: var(--cxm-muted);\n}\n\n.capsule .goal {\n  min-width: 0;\n  max-width: 240px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  font-weight: 600;\n}\n\n.capsule .sep {\n  flex: none;\n  width: 1px;\n  height: 12px;\n  background: var(--cxm-border);\n}\n\n.capsule .doing {\n  min-width: 0;\n  max-width: 210px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  color: var(--cxm-muted);\n}\n\n.capsule .drift-text {\n  min-width: 0;\n  max-width: 210px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  color: var(--cxm-amber);\n  font-weight: 500;\n}\n\n.capsule .count {\n  flex: none;\n  padding: 0 6px;\n  border-radius: 8px;\n  background: var(--cxm-hover);\n  color: var(--cxm-muted);\n  font-size: 11.5px;\n  line-height: 18px;\n}\n\n/* On the amber tint the grey chip would be too faint to read. */\n.capsule[data-drift] .count {\n  background: var(--cxm-bg-solid);\n}\n\n.chevron {\n  flex: none;\n  width: 12px;\n  height: 12px;\n  color: var(--cxm-muted);\n  transition: transform 0.16s ease;\n}\n\n.root[data-open] .chevron {\n  transform: rotate(180deg);\n}\n\n/* ---------------------------------------------------------------- card */\n\n.card {\n  position: absolute;\n  top: calc(100% + 8px);\n  left: 50%;\n  display: none;\n  box-sizing: border-box;\n  width: min(440px, calc(100vw - 24px));\n  max-height: var(--cxm-card-max, 70vh);\n  padding: 12px 14px 10px;\n  overflow: auto;\n  overscroll-behavior: contain;\n  transform: translateX(-50%);\n  border: 1px solid var(--cxm-border);\n  border-radius: 12px;\n  background: var(--cxm-bg-solid);\n  box-shadow: var(--cxm-shadow);\n  cursor: default;\n  white-space: normal;\n}\n\n.root[data-open] .card {\n  display: block;\n  animation: cxm-in 0.14s ease-out;\n}\n\n.root[data-flip] .card {\n  top: auto;\n  bottom: calc(100% + 8px);\n}\n\n@keyframes cxm-in {\n  from {\n    opacity: 0;\n    transform: translate(-50%, -4px);\n  }\n  to {\n    opacity: 1;\n    transform: translate(-50%, 0);\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .root[data-open] .card {\n    animation: none;\n  }\n  .chevron,\n  .capsule {\n    transition: none;\n  }\n}\n\n.head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.tag {\n  color: var(--cxm-muted);\n  font-size: 11.5px;\n}\n\n.spacer {\n  flex: 1;\n}\n\n.goal-line {\n  display: flex;\n  align-items: flex-start;\n  gap: 4px;\n  margin: 2px 0 6px;\n  font-size: 15px;\n  font-weight: 600;\n  line-height: 1.38;\n  word-break: break-word;\n}\n\n.goal-line > span {\n  flex: 1;\n  min-width: 0;\n}\n\n.section {\n  margin-top: 10px;\n}\n\n.section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 2px;\n  color: var(--cxm-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n}\n\n.row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin: 0 -6px;\n  padding: 3px 6px;\n  border-radius: 6px;\n}\n\n.row:hover {\n  background: var(--cxm-hover);\n}\n\n.row[data-clickable] {\n  cursor: pointer;\n}\n\n.row[data-clickable]:focus-visible,\n.related:focus-visible {\n  outline: 2px solid var(--cxm-accent);\n  outline-offset: -2px;\n}\n\n.row .main {\n  flex: 1;\n  min-width: 0;\n  word-break: break-word;\n}\n\n.row .meta {\n  color: var(--cxm-faint);\n  font-size: 11.5px;\n}\n\n.row .actions {\n  display: flex;\n  flex: none;\n  gap: 2px;\n  opacity: 0;\n}\n\n.row:hover .actions,\n.row:focus-within .actions,\n.row .actions:has([data-confirm]) {\n  opacity: 1;\n}\n\n.who {\n  font-weight: 500;\n}\n\n.status {\n  flex: none;\n  width: 7px;\n  height: 7px;\n  margin-top: 6px;\n  border-radius: 50%;\n  background: var(--cxm-faint);\n}\n\n.status[data-status="running"] {\n  background: var(--cxm-accent);\n}\n\n.status[data-status="waiting"] {\n  background: var(--cxm-amber-dot);\n}\n\n.status[data-status="unknown"] {\n  background: transparent;\n  box-shadow: inset 0 0 0 1px var(--cxm-faint);\n}\n\n.mark {\n  flex: none;\n  width: 14px;\n  height: 14px;\n  margin-top: 2px;\n}\n\n.buttons {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\nbutton {\n  font: inherit;\n  color: inherit;\n}\n\nbutton.btn {\n  padding: 2px 10px;\n  border: 1px solid var(--cxm-border);\n  border-radius: 6px;\n  background: transparent;\n  font-size: 12px;\n  line-height: 1.6;\n  cursor: pointer;\n}\n\nbutton.btn:hover {\n  background: var(--cxm-hover);\n}\n\nbutton.btn.primary {\n  border-color: var(--cxm-accent);\n  background: var(--cxm-accent);\n  color: #fff;\n}\n\n.root[data-scheme="dark"] button.btn.primary {\n  color: #10141c;\n}\n\nbutton.btn[data-confirm] {\n  border-color: var(--cxm-danger);\n  background: var(--cxm-danger);\n  color: #fff;\n}\n\n.root[data-scheme="dark"] button.btn[data-confirm] {\n  color: #10141c;\n}\n\nbutton.icon {\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--cxm-muted);\n  cursor: pointer;\n}\n\nbutton.icon:hover {\n  background: var(--cxm-hover);\n  color: var(--cxm-fg);\n}\n\nbutton.icon svg {\n  width: 14px;\n  height: 14px;\n}\n\nbutton.link {\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--cxm-accent);\n  font-size: 12px;\n  cursor: pointer;\n}\n\ninput.field {\n  box-sizing: border-box;\n  width: 100%;\n  padding: 4px 8px;\n  border: 1px solid var(--cxm-border);\n  border-radius: 6px;\n  outline: none;\n  background: transparent;\n  color: var(--cxm-fg);\n  font: inherit;\n}\n\ninput.field::placeholder {\n  color: var(--cxm-faint);\n}\n\ninput.field:focus {\n  border-color: var(--cxm-accent);\n  box-shadow: 0 0 0 3px var(--cxm-accent-soft);\n}\n\ninput.add {\n  margin-top: 4px;\n  border-style: dashed;\n  font-size: 12.5px;\n}\n\n.goal-line input.field {\n  font-size: 14px;\n  font-weight: 600;\n}\n\n.foot {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 12px;\n  padding-top: 8px;\n  border-top: 1px solid var(--cxm-border);\n}\n\n.hint {\n  margin-top: 8px;\n  color: var(--cxm-faint);\n  font-size: 11.5px;\n}\n\n.muted {\n  color: var(--cxm-muted);\n}\n\n.toast {\n  position: absolute;\n  top: calc(100% + 8px);\n  left: 50%;\n  z-index: 1;\n  max-width: min(420px, calc(100vw - 24px));\n  padding: 5px 10px;\n  transform: translateX(-50%);\n  border-radius: 6px;\n  background: var(--cxm-fg);\n  color: var(--cxm-bg-solid);\n  font-size: 12px;\n  white-space: normal;\n}\n\n.root[data-open] .toast {\n  top: auto;\n  bottom: calc(100% + 8px);\n}\n\n/* ---------------------------------------------------------------- PRs and issues */\n\n.capsule .alert {\n  display: inline-flex;\n  flex: none;\n  align-items: center;\n  gap: 4px;\n  padding: 0 8px 0 6px;\n  border-radius: 9px;\n  background: var(--cxm-accent-soft);\n  color: var(--cxm-accent-text);\n  font-size: 11.5px;\n  font-weight: 600;\n  line-height: 18px;\n  animation: cxm-pulse 1.4s ease-in-out 2;\n}\n\n.capsule .alert svg {\n  width: 12px;\n  height: 12px;\n}\n\n.capsule[data-alert] {\n  border-color: var(--cxm-accent);\n}\n\n@keyframes cxm-pulse {\n  50% {\n    box-shadow: 0 0 0 4px var(--cxm-accent-soft);\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .capsule .alert {\n    animation: none;\n  }\n}\n\n.row.ref .main {\n  min-width: 0;\n}\n\n.row.news {\n  background: var(--cxm-accent-soft);\n}\n\n.ref-link {\n  color: var(--cxm-fg);\n  font-weight: 500;\n  text-decoration: none;\n  word-break: break-word;\n}\n\n.ref-link:hover {\n  color: var(--cxm-accent);\n  text-decoration: underline;\n}\n\n.asked {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n  color: var(--cxm-muted);\n  font-size: 12px;\n}\n\n.search .results {\n  margin-top: 4px;\n}\n\ninput.search-input {\n  font-size: 12.5px;\n}\n\n/* ---------------------------------------------------------------- mainline v2 */\n\n.capsule .milestone {\n  min-width: 0;\n  max-width: 200px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  color: var(--cxm-fg);\n}\n\n.tags {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n  margin: 0 0 6px;\n}\n\n.chip {\n  padding: 0 7px;\n  border-radius: 9px;\n  background: var(--cxm-hover);\n  color: var(--cxm-muted);\n  font-size: 11.5px;\n  line-height: 18px;\n}\n\n.related {\n  margin: 2px 0 6px;\n  color: var(--cxm-muted);\n  font-size: 12px;\n  cursor: pointer;\n}\n\n.related:hover {\n  color: var(--cxm-accent);\n}\n\n.milestone + .milestone,\n.milestone + input.add {\n  margin-top: 2px;\n}\n\n.milestone-mark {\n  flex: none;\n  width: 14px;\n  color: var(--cxm-faint);\n  text-align: center;\n}\n\n.milestone[data-state="done"] .milestone-mark {\n  color: var(--cxm-ok);\n}\n\n.milestone[data-state="current"] .milestone-mark {\n  color: var(--cxm-accent);\n}\n\n.milestone[data-state="current"] .milestone-title {\n  font-weight: 600;\n}\n\n.milestone[data-state="planned"] .milestone-title {\n  color: var(--cxm-muted);\n}\n\n.milestone[data-state="current"] {\n  margin: 2px -6px;\n  padding: 2px 6px 6px;\n  border-left: 2px solid var(--cxm-accent);\n  border-radius: 0 6px 6px 0;\n  background: var(--cxm-accent-soft);\n}\n\n.row.task {\n  margin-left: 14px;\n}\n\n.task-mark {\n  flex: none;\n  width: 12px;\n  color: var(--cxm-faint);\n  text-align: center;\n}\n\n.row.task[data-done="true"] .main {\n  color: var(--cxm-muted);\n}\n\n.row.task[data-done="true"] .task-mark {\n  color: var(--cxm-ok);\n}\n\n.row.task[data-doing] .main {\n  font-weight: 600;\n}\n\n.row.task[data-doing] .task-mark {\n  color: var(--cxm-accent);\n}\n\n/* The way to the child conversation carrying a task, as quiet as the text it was. */\n.row.task button.by-child {\n  color: var(--cxm-muted);\n  font-size: inherit;\n  text-align: left;\n}\n\n.row.task button.by-child:hover,\n.row.task button.by-child:focus-visible {\n  text-decoration: underline;\n}\n\n.milestone .buttons {\n  margin: 4px 0 0 14px;\n}\n\n.milestone input.add {\n  margin-left: 14px;\n  width: calc(100% - 14px);\n}\n\n.task-toggle {\n  margin-left: 20px;\n}\n\n.spinoff {\n  margin: 4px 0;\n  padding: 6px 8px;\n  border: 1px solid var(--cxm-amber-line);\n  border-radius: 8px;\n  background: var(--cxm-amber-soft);\n}\n\n.spinoff .text {\n  margin-bottom: 6px;\n  word-break: break-word;\n}\n\n.draft-form {\n  display: grid;\n  gap: 6px;\n  margin: 4px 0 8px;\n}\n\n.capsule .count {\n  font-variant-numeric: tabular-nums;\n}\n' : "";
-var CONFIRM_MS = 3e3;
-var TOAST_MS = 3500;
-var CAPSULE_HEIGHT = 30;
+var css = true ? `/*
+ * The capsule over the conversation: one line in the same tokens and type as the hover card
+ * (src/ui/tokens.ts, prepended with the card's own styles by capsule.ts), and its popover, which
+ * holds the hover card's content. Every color is a --sb-* token; both float, so both are frosted
+ * glass unless the glass is off or cannot be.
+ */
+
+.root {
+  position: relative;
+  color: var(--sb-fg);
+  font-family: var(--sb-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+
+.root[hidden] {
+  display: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the pill */
+
+.capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: min(660px, calc(100vw - 24px));
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  outline: none;
+}
+
+.capsule:hover {
+  border-color: var(--sb-muted);
+}
+
+.capsule:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 1px;
+}
+
+.root[data-dragging] .capsule {
+  cursor: grabbing;
+}
+
+.cap-news {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--sb-accent);
+  font: 11.5px var(--sb-mono);
+}
+
+.cap-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--sb-muted);
+  font: 12px var(--sb-mono);
+}
+
+.cap-state[data-state="running"] {
+  color: var(--sb-accent);
+}
+
+.cap-state[data-state="waiting"] {
+  color: var(--sb-warn);
+}
+
+.cap-state[data-state="done"] {
+  color: var(--sb-ok);
+}
+
+.cap-state[data-state="failed"] {
+  color: var(--sb-danger);
+}
+
+/* The backend is out of reach, or the mainline rests: the state goes grey. */
+.cap-state[data-tone="muted"] {
+  color: var(--sb-muted);
+  --on: var(--sb-muted);
+}
+
+.cap-title {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.cap-now {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 230px;
+  gap: 6px;
+}
+
+/* A label in the highlight, mono; the current milestone after it in the highlight too, but bold. */
+.cap-label {
+  flex: none;
+  color: var(--sb-accent);
+  font: 11.5px var(--sb-mono);
+}
+
+.cap-now-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sb-accent);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.cap-count {
+  flex: none;
+  color: var(--sb-muted);
+  font: 11.5px var(--sb-mono);
+}
+
+.cap-caret {
+  flex: none;
+  color: var(--sb-muted);
+  font: 10px var(--sb-mono);
+}
+
+/* ---------------------------------------------------------------- the popover: the hover card's content */
+
+.root > .card {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  display: none;
+  width: min(340px, calc(100vw - 24px));
+  max-height: var(--sb-card-max, 70vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform: translateX(-50%);
+  white-space: normal;
+}
+
+.root[data-open] > .card {
+  display: block;
+}
+
+.root[data-flip] > .card {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+` : "";
+var CAPSULE_HEIGHT = 28;
 var EDGE = 8;
 var BAND_MARGIN = 10;
 var MIN_BAND_WIDTH = 260;
-var SEARCH_DELAY_MS = 250;
-var TASKS_SHOWN = 8;
-var FOLD_REACHED_OVER = 4;
-var REACHED_SHOWN = 2;
-var REACHED_RUN = "reached-run";
-function splitTags(value) {
-  return value.split(/[,，、]/u).map((tag) => tag.trim()).filter(Boolean);
-}
+var STATE_GLYPH2 = { failed: "\u2717", waiting: "\u25D0", done: "\u2713", paused: "\u2016", idle: "\u25CB", error: "\u2715" };
 var Capsule = class {
   constructor(options) {
     this.options = options;
     const doc = this.#doc = options.doc;
     this.#t = strings(options.locale);
+    this.#ht = hoverStrings(options.locale);
     this.#h = builder(doc);
     this.host = doc.createElement("div");
     this.host.setAttribute("data-codexhost-mainline", options.surface);
@@ -601,15 +3283,44 @@ var Capsule = class {
     style.setProperty("-webkit-app-region", "no-drag");
     style.setProperty("app-region", "no-drag");
     this.#shadow = this.host.attachShadow({ mode: "open" });
-    adoptStyles(this.#shadow, css);
+    adoptStyles(this.#shadow, `:host { all: initial; }
+${tokenCss(".root")}${CARD_CSS}
+${css}`);
     this.#capsule = this.#h("div", {
       class: "capsule",
       attrs: { role: "button", tabindex: "0", "aria-expanded": "false", "aria-haspopup": "dialog" }
     });
     this.#card = this.#h("div", { class: "card", attrs: { role: "dialog", "aria-label": this.#t.mainline } });
-    this.#live = this.#h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
-    this.#root = this.#h("div", { class: "root", attrs: { hidden: "" } }, this.#capsule, this.#card, this.#live);
+    this.#session = new CardSession(
+      {
+        doc,
+        locale: options.locale,
+        invoke: (method, params) => this.options.call ? this.options.call(method, params) : Promise.reject(new Error(`No backend for ${method}`)),
+        refresh: () => this.options.refresh?.(),
+        mutate: (params) => this.options.mutate(params),
+        onHost: (threadId) => {
+          const hostId = this.options.hostOf?.(threadId);
+          return hostId ? { hostId } : {};
+        },
+        open: (threadId, hostId) => {
+          this.#setOpen(false);
+          if (hostId) this.options.openThread(threadId, hostId);
+          else this.options.openThread(threadId);
+        },
+        openFrom: (ref) => this.#openFrom(ref),
+        // Let the link open first; the popover has done its job.
+        followed: () => {
+          setTimeout(() => this.#setOpen(false), 0);
+        },
+        redraw: (force) => this.#renderCard(force),
+        keep: () => void 0,
+        settled: () => void 0
+      },
+      this.#card
+    );
+    this.#root = this.#h("div", { class: "root", attrs: { hidden: "" } }, this.#capsule, this.#card, this.#session.picker, this.#session.live);
     this.#shadow.append(this.#root);
+    applyLook(this.#root, void 0);
     this.#readPosition();
     this.#bind();
     this.#applyScheme();
@@ -622,44 +3333,30 @@ var Capsule = class {
   #root;
   #capsule;
   #card;
-  /** Says what a two-click button waits for, for screen readers. */
-  #live;
+  /** The popover's content and what the user does in it, as on the hover card. */
+  #session;
   #t;
+  #ht;
   #h;
   #cleanup = [];
-  /** Two-click buttons waiting for their second click, by key; the latest button drawn for each, to calm it down. */
-  #confirming = /* @__PURE__ */ new Map();
-  #confirmResets = /* @__PURE__ */ new Map();
-  #expanded = /* @__PURE__ */ new Set();
   #model = null;
   #threadId = null;
   #open = false;
   #flashing = false;
   #hovered = false;
-  #pendingCard = false;
-  #editing = null;
-  #searching = false;
   #manual = null;
   #x = 0;
   #y = 0;
   #flashTimer;
-  #toastTimer;
-  #searchTimer;
-  #toast;
   // -------------------------------------------------------------------------------------------
   // Public surface
   update(model) {
     if (model.threadId !== this.#threadId) {
       this.#threadId = model.threadId;
-      this.#editing = null;
-      this.#searching = false;
-      this.#expanded.clear();
-      for (const timer of this.#confirming.values()) clearTimeout(timer);
-      this.#confirming.clear();
-      this.#confirmResets.clear();
-      this.#live.textContent = "";
+      this.#session.close();
     }
     this.#model = model;
+    applyLook(this.#root, model.settings);
     this.#render();
   }
   /** Opens the card for a moment, unless the user opened it or is pointing at it. */
@@ -685,22 +3382,20 @@ var Capsule = class {
       const anchor = this.options.anchor();
       x = anchor?.x ?? view.innerWidth / 2;
       y = anchor?.top ?? 56;
-      const band = anchor?.band;
-      const room = band ? band.right - band.left - 2 * BAND_MARGIN : 0;
-      if (band && room >= MIN_BAND_WIDTH) {
+      const band2 = anchor?.band;
+      const room = band2 ? band2.right - band2.left - 2 * BAND_MARGIN : 0;
+      if (band2 && room >= MIN_BAND_WIDTH) {
         const width = Math.min(this.#capsule.offsetWidth || 160, room);
         if (width < (this.#capsule.offsetWidth || 0)) this.#capsule.style.maxWidth = `${Math.floor(room)}px`;
-        x = Math.min(Math.max(x, band.left + BAND_MARGIN + width / 2), band.right - BAND_MARGIN - width / 2);
-        y = band.top + Math.max(0, (band.height - CAPSULE_HEIGHT) / 2);
+        x = Math.min(Math.max(x, band2.left + BAND_MARGIN + width / 2), band2.right - BAND_MARGIN - width / 2);
+        y = band2.top + Math.max(0, (band2.height - CAPSULE_HEIGHT) / 2);
       }
     }
     this.#place(x, y);
   }
   destroy() {
     clearTimeout(this.#flashTimer);
-    clearTimeout(this.#toastTimer);
-    clearTimeout(this.#searchTimer);
-    for (const timer of this.#confirming.values()) clearTimeout(timer);
+    this.#session.stop();
     for (const stop of this.#cleanup.splice(0)) stop();
     this.host.remove();
   }
@@ -750,7 +3445,7 @@ var Capsule = class {
     const above = this.#y - 2 * EDGE;
     const flip = below < 240 && above > below;
     this.#root.toggleAttribute("data-flip", flip);
-    this.#root.style.setProperty("--cxm-card-max", `${Math.max(160, Math.round(flip ? above : below))}px`);
+    this.#root.style.setProperty("--sb-card-max", `${Math.max(160, Math.round(flip ? above : below))}px`);
   }
   #bind() {
     const capsule = this.#capsule;
@@ -794,7 +3489,7 @@ var Capsule = class {
       }
     });
     listen(this.#root, "keydown", (event) => {
-      if (event.key === "Escape" && this.#open && !this.#editing && !this.#typing()) {
+      if (event.key === "Escape" && this.#open && !this.#session.typing()) {
         event.stopPropagation();
         this.#setOpen(false);
         capsule.focus();
@@ -811,15 +3506,13 @@ var Capsule = class {
       }
     });
     listen(this.#card, "focusout", () => {
-      setTimeout(() => {
-        if (this.#pendingCard && !this.#typing()) this.#renderCard();
-      }, 0);
+      setTimeout(() => this.#session.flush(), 0);
     });
     listen(
       this.#doc,
       "pointerdown",
       (event) => {
-        if (this.#open && !event.composedPath().includes(this.host)) this.#setOpen(false);
+        if (this.#open && !event.composedPath().includes(this.host) && !this.#session.holding()) this.#setOpen(false);
       },
       { capture: true }
     );
@@ -830,50 +3523,37 @@ var Capsule = class {
     this.#setOpen(!this.#open || this.#flashing);
   }
   #setOpen(open, flashing = false) {
+    const was = this.#open;
     this.#open = open;
     this.#flashing = open && flashing;
     if (!open) clearTimeout(this.#flashTimer);
     this.#root.toggleAttribute("data-open", open);
     this.#capsule.setAttribute("aria-expanded", String(open));
+    const caret = this.#capsule.querySelector(".cap-caret");
+    if (caret) caret.textContent = open ? "\u25B4" : "\u25BE";
     if (open) {
-      this.#renderCard();
+      this.#renderCard(false, !was);
       this.reposition();
-    } else {
-      this.#editing = null;
-    }
+    } else if (was) this.#session.close();
   }
   #endFlash() {
-    if (!this.#flashing || this.#hovered || this.#typing()) return;
+    if (!this.#flashing || this.#hovered || this.#session.typing()) return;
     this.#setOpen(false);
-  }
-  #typing() {
-    return this.#shadow.activeElement?.tagName === "INPUT";
   }
   #applyScheme() {
     this.#root.setAttribute("data-scheme", detectScheme(this.#doc));
   }
-  #showToast(message) {
-    this.#toast?.remove();
-    this.#toast = this.#h("div", { class: "toast", text: message, attrs: { role: "status" } });
-    this.#root.append(this.#toast);
-    clearTimeout(this.#toastTimer);
-    this.#toastTimer = setTimeout(() => this.#toast?.remove(), TOAST_MS);
-  }
-  async #run(action) {
-    try {
-      await action();
-      return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.#showToast(this.#t.error(errorCodeOf(error), message));
-      return false;
-    }
-  }
-  #act(params) {
-    return this.#run(() => this.options.mutate(params));
+  /** Opens the conversation a piece of news came from, marking it seen. */
+  #openFrom(ref) {
+    const origin = ref.origin;
+    if (!origin) return;
+    void Promise.resolve().then(() => this.options.call?.("refs.seen", { key: ref.key })).catch(() => void 0);
+    this.#setOpen(false);
+    if (origin.hostId) this.options.openThread(origin.threadId, origin.hostId);
+    else this.options.openThread(origin.threadId);
   }
   // -------------------------------------------------------------------------------------------
-  // Rendering: the pill
+  // Rendering
   #render() {
     const model = this.#model;
     const visible = Boolean(model?.threadId && model.view);
@@ -886,641 +3566,75 @@ var Capsule = class {
     if (this.#open) this.#renderCard();
     this.reposition();
   }
+  /** One line: news, the state, the title, what it is doing now, the progress. */
   #renderCapsule(view) {
     const h = this.#h;
     const t = this.#t;
-    const doc = this.#doc;
+    const ht = this.#ht;
     const model = this.#model;
     const capsule = this.#capsule;
     const offline = model.offline;
     const open = view.spinoffs.filter((spinoff) => spinoff.state === "open");
     capsule.toggleAttribute("data-drift", open.length > 0 && !view.draft);
     capsule.toggleAttribute("data-empty", view.draft);
+    const state = cardState(view, model.summarizing === true);
+    const tone = offline || !view.draft && view.status !== "active" ? "muted" : open.length && !view.draft ? "drift" : "accent";
+    const glyph = state === "running" || state === "summarizing" ? h("span", { class: "dots", attrs: { "aria-hidden": "true" } }, ...Array.from({ length: 9 }, (_, index) => h("i", { attrs: { "data-i": String(index) } }))) : h("span", { class: "g", text: STATE_GLYPH2[state], attrs: { "aria-hidden": "true" } });
     const children2 = [];
     const tooltip = [];
+    const news = model.alerts ?? [];
+    capsule.toggleAttribute("data-alert", news.length > 0);
+    if (news.length) {
+      const first = news[0];
+      children2.push(h("span", { class: "cap-news" }, h("span", { class: "pix", attrs: { "aria-hidden": "true" } }), h("span", { text: String(news.length) })));
+      tooltip.push(news.length === 1 ? t.newsOne(first.number) : t.newsMany(news.length), ...news.map((ref) => `#${ref.number} ${ref.title ?? ""} \xB7 ${t.reason(ref.activity?.reason ?? "")}`));
+    }
+    children2.push(h("span", { class: "cap-state", attrs: { "data-state": state, "data-tone": tone, title: ht.state[state] } }, glyph), h("span", { class: "cap-title", text: view.title }));
+    const tags = (view.shownTags ?? []).slice(0, 2);
     if (view.draft) {
-      children2.push(
-        h("span", { class: "dot", attrs: { "data-tone": "muted" } }),
-        h("span", { class: "label", text: t.draftLabel }),
-        h("span", { class: "goal", text: view.title })
-      );
+      children2.push(h("span", { class: "cap-label", text: t.draftLabel }));
       tooltip.push(t.labelled(t.draftLabel, view.title), t.noMainline);
     } else {
-      const tone = offline || view.status !== "active" ? "muted" : open.length ? "drift" : "accent";
-      children2.push(h("span", { class: "dot", attrs: { "data-tone": tone } }), h("span", { class: "goal", text: view.title }));
-      if (view.current) children2.push(h("span", { class: "sep" }), h("span", { class: "milestone", text: t.current(view.current.title) }));
-      if (view.now) children2.push(h("span", { class: "sep" }), h("span", { class: "doing", text: `\u25B8 ${view.now.text}` }));
-      else if (open.length) children2.push(h("span", { class: "sep" }), h("span", { class: "drift-text", text: `\u2442 ${open[0].text}` }));
-      if (view.progress.total) children2.push(h("span", { class: "count", text: t.progress(view.progress.done, view.progress.total) }));
-      tooltip.push(view.title);
-      if (view.tags.length) tooltip.push(view.tags.map((tag) => `#${tag}`).join(" "));
+      const current = view.current?.title ?? view.now?.text;
+      if (current) children2.push(h("span", { class: "cap-now" }, h("span", { class: "cap-label", text: ht.now }), h("span", { class: "cap-now-text", text: current })));
+      if (view.progress.total) children2.push(h("span", { class: "cap-count", text: t.progress(view.progress.done, view.progress.total) }));
+      tooltip.push(view.title, ht.state[state]);
+      if (tags.length) tooltip.push(tags.map((tag) => `#${tag}`).join(" "));
       if (view.current) tooltip.push(t.labelled(t.milestones, view.current.title));
       if (view.now) tooltip.push(t.labelled(t.doing, view.now.text));
-    }
-    const news2 = model.alerts ?? [];
-    capsule.toggleAttribute("data-alert", news2.length > 0);
-    if (news2.length) {
-      const first = news2[0];
-      const label = news2.length === 1 ? t.newsOne(first.number) : t.newsMany(news2.length);
-      children2.unshift(h("span", { class: "alert" }, icon(doc, "bell"), h("span", { text: label })));
-      tooltip.unshift(...news2.map((ref) => `#${ref.number} ${ref.title ?? ""} \xB7 ${t.reason(ref.activity?.reason ?? "")}`));
+      if (open.length) tooltip.push(t.labelled(ht.spinoffs, open[0].text));
     }
     if (offline) tooltip.unshift(t.offline);
-    children2.push(icon(doc, "chevron", "chevron"));
+    children2.push(h("span", { class: "cap-caret", text: this.#open ? "\u25B4" : "\u25BE", attrs: { "aria-hidden": "true" } }));
     capsule.replaceChildren(...children2.filter((child) => child !== null));
     capsule.title = tooltip.join("\n");
     capsule.setAttribute("aria-label", t.joinParts(tooltip));
   }
-  // -------------------------------------------------------------------------------------------
-  // Rendering: the card
-  #renderCard() {
-    if (this.#typing()) {
-      this.#pendingCard = true;
-      return;
-    }
-    this.#pendingCard = false;
-    const view = this.#model?.view;
-    if (!view) return;
-    const scroll = this.#card.scrollTop;
-    this.#card.setAttribute("aria-label", this.#t.cardLabel(view.title));
-    const nodes = [this.#head(view)];
-    if (this.#searching && this.options.call) nodes.push(this.#searchPanel());
-    const news2 = this.#model?.alerts ?? [];
-    if (news2.length) nodes.push(this.#section(this.#t.news, ...news2.map((ref) => this.#refRow(ref, view.threadId, true))));
-    nodes.push(...view.draft ? this.#draftBody(view) : this.#mainlineBody(view));
-    this.#card.replaceChildren(...nodes);
-    this.#card.scrollTop = scroll;
-    const editor = this.#card.querySelector("input[data-autofocus]");
-    if (editor) {
-      editor.focus();
-      editor.select();
-    }
-  }
-  #head(view) {
-    const h = this.#h;
-    const t = this.#t;
-    const label = view.draft ? t.draftLabel : `${t.mainline} \xB7 ${t.conversationStatus[view.status]}`;
-    const search = this.options.call ? this.#iconButton("search", t.findConversations, () => {
-      this.#searching = !this.#searching;
-      this.#renderCard();
-      if (this.#searching) this.#card.querySelector("input.search-input")?.focus();
-    }) : null;
-    return h("div", { class: "head" }, h("span", { class: "tag", text: label }), h("span", { class: "spacer" }), search, this.#closeButton());
-  }
-  #mainlineBody(view) {
-    const h = this.#h;
-    const t = this.#t;
-    const threadId = view.threadId;
-    const nodes = [];
-    const goal = h("div", { class: "goal-line" });
-    if (this.#editing === "title")
-      goal.append(
-        this.#editor(view.title, t.goalPlaceholder, (title) => {
-          if (title) void this.#act({ op: "title", threadId, title });
-        })
-      );
-    else
-      goal.append(
-        h("span", { text: view.title }),
-        this.#iconButton("pencil", t.edit, () => {
-          this.#editing = "title";
-          this.#renderCard();
-        })
-      );
-    nodes.push(goal);
-    const tags = h("div", { class: "tags" });
-    if (this.#editing === "tags")
-      tags.append(
-        this.#editor(view.tags.join(", "), t.tagsPlaceholder, (value) => {
-          void this.#act({ op: "tags", threadId, tags: splitTags(value) });
-        })
-      );
-    else {
-      for (const tag of view.tags) tags.append(h("span", { class: "chip", text: `#${tag}` }));
-      tags.append(
-        h("button", {
-          class: "link",
-          text: view.tags.length ? t.edit : t.editTags,
-          attrs: { type: "button" },
-          on: {
-            click: () => {
-              this.#editing = "tags";
-              this.#renderCard();
-            }
-          }
-        })
-      );
-    }
-    nodes.push(tags);
-    if (view.parent) nodes.push(this.#relatedLine(t.fromParent(view.parent.title), view.parent));
-    if (view.related) nodes.push(this.#relatedLine(t.linkedTo(view.related.title), view.related));
-    nodes.push(this.#milestonesSection(view));
-    const open = view.spinoffs.filter((spinoff) => spinoff.state === "open");
-    const spawned = view.spinoffs.filter((spinoff) => spinoff.state === "spawned");
-    if (open.length || spawned.length)
-      nodes.push(
-        this.#section(
-          t.spinoffs,
-          ...open.map(
-            (spinoff) => h(
-              "div",
-              { class: "spinoff" },
-              h("div", { class: "text", text: `\u2442 ${spinoff.text}` }),
-              h(
-                "div",
-                { class: "buttons" },
-                this.#confirmButton(
-                  `spawn:${threadId}:${spinoff.id}`,
-                  t.spawnChild,
-                  () => {
-                    if (this.options.spawn) void this.#run(() => this.options.spawn(spinoff.id));
-                  },
-                  { className: "primary" }
-                ),
-                h("button", { class: "btn", text: t.keepHere, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "spinoffKeep", threadId, spinoffId: spinoff.id }) } }),
-                // A dismissed spin-off cannot be brought back.
-                this.#confirmButton(`dismiss:${threadId}:${spinoff.id}`, t.dismiss, () => void this.#act({ op: "spinoffDismiss", threadId, spinoffId: spinoff.id }))
-              )
-            )
-          ),
-          ...spawned.map((spinoff) => {
-            const row = h("div", { class: "row" }, h("span", { class: "muted", text: t.spawned(spinoff.text) }));
-            const child = spinoff.childThreadId;
-            if (child) this.#opens(row, child);
-            return row;
-          })
-        )
-      );
-    if (view.children.length) nodes.push(this.#section(t.children, ...view.children.map((child) => this.#childRow(child))));
-    if (view.refs.length) nodes.push(this.#section(t.windowRefs, ...view.refs.slice(0, 5).map((ref) => this.#refRow(ref, threadId, false))));
-    nodes.push(
-      h(
-        "div",
-        { class: "foot" },
-        view.status === "paused" ? h("button", { class: "btn", text: t.resume, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "status", threadId, status: "active" }) } }) : view.status === "active" ? h("button", { class: "btn", text: t.pause, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "status", threadId, status: "paused" }) } }) : null,
-        h("span", { class: "spacer" }),
-        view.status === "done" ? h("button", { class: "btn", text: t.reopenMainline, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "status", threadId, status: "active" }) } }) : (
-          // A status, undone with "Reopen": one click.
-          h("button", { class: "btn", text: t.finishMainline, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "status", threadId, status: "done" }) } })
-        )
-      ),
-      h("div", { class: "hint", text: t.overviewHint[this.options.surface] })
+  /** The popover: the hover card's content for the open conversation, and where the overview is. */
+  #renderCard(force = false, fromTop = false) {
+    if (!this.#open) return;
+    const model = this.#model;
+    const view = model?.view;
+    if (!model || !view) return;
+    this.#session.render(
+      view.threadId,
+      { kind: "view", view },
+      {
+        force,
+        fromTop,
+        label: (title) => this.#t.cardLabel(title),
+        ...model.alerts ? { news: model.alerts } : {},
+        ...model.summarizing ? { summarizing: true } : {}
+      }
     );
-    return nodes;
-  }
-  #milestonesSection(view) {
-    const h = this.#h;
-    const t = this.#t;
-    const threadId = view.threadId;
-    const rows = [];
-    if (!view.milestones.length) rows.push(h("div", { class: "muted", text: t.noMilestones }));
-    const leading = view.milestones.findIndex((milestone) => milestone.state !== "done");
-    const reached = leading === -1 ? view.milestones.length : leading;
-    const folded = reached > FOLD_REACHED_OVER && !this.#expanded.has(REACHED_RUN) ? reached - REACHED_SHOWN : 0;
-    if (folded)
-      rows.push(
-        h("button", {
-          class: "link task-toggle",
-          text: t.earlierMilestones(folded),
-          attrs: { type: "button" },
-          on: {
-            click: () => {
-              this.#expanded.add(REACHED_RUN);
-              this.#renderCard();
-            }
-          }
-        })
-      );
-    for (const milestone of view.milestones.slice(folded)) rows.push(this.#milestoneRow(view, milestone));
-    rows.push(this.#adder(t.addMilestone, (title2) => this.#act({ op: "milestoneAdd", threadId, title: title2 })));
-    const title = view.progress.total ? t.counted(t.milestones, view.progress.done, view.progress.total) : t.milestones;
-    return this.#section(title, ...rows);
-  }
-  #milestoneRow(view, milestone) {
-    const h = this.#h;
-    const t = this.#t;
-    const now = this.#model?.now ?? Date.now();
-    const threadId = view.threadId;
-    const mark = milestone.state === "done" ? "\u2713" : milestone.state === "current" ? "\u25CF" : "\u25CB";
-    const editing = this.#editing === `rename:${milestone.id}`;
-    const titleNode = editing ? this.#editor(milestone.title, t.addMilestone, (title) => {
-      if (title) void this.#act({ op: "milestoneRename", threadId, milestoneId: milestone.id, title });
-    }) : h("span", { class: "milestone-title", text: milestone.title });
-    const actions = h(
-      "div",
-      { class: "actions" },
-      // Words, not a ✓: a tick here read as "done" and reopened reached milestones by mistake.
-      milestone.state !== "current" ? h("button", {
-        class: "link",
-        text: t.makeCurrent,
-        attrs: { type: "button" },
-        on: {
-          click: (event) => {
-            event.stopPropagation();
-            void this.#act({ op: "milestoneFocus", threadId, milestoneId: milestone.id });
-          }
-        }
-      }) : null,
-      this.#iconButton("pencil", t.edit, () => {
-        this.#editing = `rename:${milestone.id}`;
-        this.#renderCard();
-      }),
-      // Deleting cannot be undone: a second click within three seconds.
-      this.#confirmButton(`msRemove:${threadId}:${milestone.id}`, t.remove, () => void this.#act({ op: "milestoneRemove", threadId, milestoneId: milestone.id }), { icon: "close" })
-    );
-    const head2 = h(
-      "div",
-      { class: "row milestone-row", attrs: { "data-state": milestone.state } },
-      h("span", { class: "milestone-mark", text: mark }),
-      h(
-        "div",
-        { class: "main" },
-        titleNode,
-        milestone.state === "done" && milestone.doneAt ? h("div", { class: "meta", text: t.time(milestone.doneAt, now) }) : null
-      ),
-      editing ? null : actions
-    );
-    const block = h("div", { class: "milestone", attrs: { "data-state": milestone.state } }, head2);
-    if (milestone.state === "current") {
-      const tasks = milestone.tasks.slice(-TASKS_SHOWN);
-      for (const task of tasks) {
-        const doing = !task.done && view.now?.text === task.text;
-        const row = h(
-          "div",
-          { class: "row task", attrs: { "data-done": String(task.done), ...doing ? { "data-doing": "" } : {} } },
-          h("span", { class: "task-mark", text: task.done ? "\u2713" : doing ? "\u25B8" : "\xB7" }),
-          h(
-            "div",
-            { class: "main" },
-            h("span", { text: task.text }),
-            // The way to the child for keyboards; a click anywhere on the row opens it too.
-            task.threadId && task.threadTitle ? h("button", { class: "link by-child", text: ` \xB7 ${t.byChild(task.threadTitle)}`, title: t.open, attrs: { type: "button" } }) : null
-          ),
-          h(
-            "div",
-            { class: "actions" },
-            task.done ? null : this.#iconButton("check", t.complete, () => void this.#act({ op: "taskDone", threadId, taskId: task.id })),
-            this.#confirmButton(`taskRemove:${threadId}:${task.id}`, t.remove, () => void this.#act({ op: "taskRemove", threadId, taskId: task.id }), { icon: "close" })
-          )
-        );
-        if (task.threadId) {
-          row.setAttribute("data-clickable", "");
-          row.addEventListener("click", () => this.options.openThread(task.threadId));
-        }
-        block.append(row);
-      }
-      block.append(
-        this.#adder(t.addTask, (text) => this.#act({ op: "taskAdd", threadId, text, milestoneId: milestone.id })),
-        h(
-          "div",
-          { class: "buttons" },
-          h("button", { class: "btn primary", text: t.reach, attrs: { type: "button" }, on: { click: () => void this.#act({ op: "milestoneReach", threadId, milestoneId: milestone.id }) } })
-        )
-      );
-    } else if (milestone.tasks.length) {
-      const expanded = this.#expanded.has(milestone.id);
-      block.append(
-        h("button", {
-          class: "link task-toggle",
-          text: expanded ? t.showLess : t.tasksCount(milestone.tasks.length),
-          attrs: { type: "button" },
-          on: {
-            click: () => {
-              if (expanded) this.#expanded.delete(milestone.id);
-              else this.#expanded.add(milestone.id);
-              this.#renderCard();
-            }
-          }
-        })
-      );
-      if (expanded)
-        for (const task of milestone.tasks)
-          block.append(h("div", { class: "row task", attrs: { "data-done": String(task.done) } }, h("span", { class: "task-mark", text: task.done ? "\u2713" : "\xB7" }), h("div", { class: "main", text: task.text })));
-    }
-    return block;
-  }
-  #draftBody(view) {
-    const h = this.#h;
-    const t = this.#t;
-    const title = h("input", { class: "field", attrs: { type: "text", placeholder: t.goalPlaceholder, "aria-label": t.goalPlaceholder } });
-    title.value = view.title.startsWith("#") ? "" : view.title;
-    const tags = h("input", { class: "field", attrs: { type: "text", placeholder: t.tagsPlaceholder, "aria-label": t.tagsPlaceholder } });
-    tags.value = view.tags.join(", ");
-    const plan = h("input", { class: "field", attrs: { type: "text", placeholder: t.planPlaceholder, "aria-label": t.planPlaceholder } });
-    const create = () => {
-      const goal = title.value.trim();
-      if (!goal) {
-        title.focus();
-        return;
-      }
-      void this.#act({
-        op: "create",
-        threadId: view.threadId,
-        title: goal,
-        tags: splitTags(tags.value),
-        milestones: plan.value.split("|").map((item) => item.trim()).filter(Boolean)
-      });
-    };
-    for (const input of [title, tags, plan])
-      input.addEventListener("keydown", (event) => {
-        if (!event.isComposing && event.key === "Enter") {
-          event.preventDefault();
-          create();
-        }
-      });
-    const nodes = [
-      h("div", { class: "draft-form" }, title, tags, plan, h("div", { class: "buttons" }, h("button", { class: "btn primary", text: t.setAsMainline, attrs: { type: "button" }, on: { click: create } })))
-    ];
-    if (view.firstPrompt) nodes.push(h("div", { class: "asked", text: t.firstPromptLabel(view.firstPrompt) }));
-    if (view.lastPrompt) nodes.push(h("div", { class: "asked", text: t.lastPromptLabel(view.lastPrompt.text) }));
-    if (view.parent) nodes.push(this.#relatedLine(t.fromParent(view.parent.title), view.parent));
-    if (view.children.length) nodes.push(this.#section(t.children, ...view.children.map((child) => this.#childRow(child))));
-    if (view.refs.length) nodes.push(this.#section(t.windowRefs, ...view.refs.slice(0, 5).map((ref) => this.#refRow(ref, view.threadId, false))));
-    nodes.push(h("div", { class: "hint", text: `${t.agentHint} ${t.overviewHint[this.options.surface]}` }));
-    return nodes;
-  }
-  #relatedLine(text, related) {
-    const row = this.#h("div", { class: "related" }, this.#h("span", { text }));
-    this.#opens(row, related.threadId);
-    return row;
-  }
-  /** A row that opens another conversation: by click, or by Enter or Space once it has the focus. */
-  #opens(row, threadId) {
-    row.setAttribute("data-clickable", "");
-    row.setAttribute("role", "button");
-    row.setAttribute("tabindex", "0");
-    row.title = this.#t.open;
-    row.addEventListener("click", () => this.options.openThread(threadId));
-    row.addEventListener("keydown", (event) => {
-      if (event.target !== row || event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      this.options.openThread(threadId);
-    });
-  }
-  #childRow(child) {
-    const h = this.#h;
-    const t = this.#t;
-    const row = h(
-      "div",
-      { class: "row" },
-      h("span", { class: "status", attrs: { "data-status": child.threadStatus }, title: t.status[child.threadStatus] }),
-      h(
-        "div",
-        { class: "main" },
-        h("span", { class: "who", text: child.title }),
-        child.current ? h("div", { class: "meta", text: t.current(child.current) }) : null
-      ),
-      child.progress ? h("span", { class: "count", text: t.progress(child.progress.done, child.progress.total) }) : null
-    );
-    this.#opens(row, child.threadId);
-    return row;
-  }
-  // -------------------------------------------------------------------------------------------
-  // Search and links
-  #searchPanel() {
-    const h = this.#h;
-    const t = this.#t;
-    const results = h("div", { class: "results" });
-    const input = h("input", { class: "field search-input", attrs: { type: "search", placeholder: t.findConversationsPlaceholder, "aria-label": t.findConversations } });
-    input.addEventListener("input", () => {
-      clearTimeout(this.#searchTimer);
-      const query = input.value.trim();
-      this.#searchTimer = setTimeout(() => void this.#search(query, results), SEARCH_DELAY_MS);
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        this.#searching = false;
-        input.blur();
-        this.#renderCard();
-      }
-    });
-    return h("div", { class: "section search" }, input, results);
-  }
-  async #search(query, results) {
-    if (!query) {
-      results.replaceChildren();
-      return;
-    }
-    try {
-      const found = await this.options.call?.("search", { query });
-      const list = Array.isArray(found) ? found : [];
-      results.replaceChildren(...list.length ? list.map((item) => this.#resultRow(item)) : [this.#h("div", { class: "muted", text: this.#t.noResults })]);
-    } catch (error) {
-      results.replaceChildren(this.#h("div", { class: "muted", text: this.#t.error(errorCodeOf(error), error instanceof Error ? error.message : String(error)) }));
-    }
-  }
-  #resultRow(item) {
-    const h = this.#h;
-    const t = this.#t;
-    const here = item.threadId === this.#model?.threadId;
-    const meta = [
-      item.draft ? t.draftLabel : null,
-      item.progress.total ? t.progress(item.progress.done, item.progress.total) : null,
-      item.current ? t.current(item.current) : null,
-      item.tags.length ? item.tags.map((tag) => `#${tag}`).join(" ") : null
-    ].filter(Boolean).join(" \xB7 ");
-    return h(
-      "div",
-      { class: "row ref" },
-      h("span", { class: "status", attrs: { "data-status": item.threadStatus } }),
-      h(
-        "div",
-        { class: "main" },
-        h("span", { class: "who", text: item.title }),
-        meta ? h("div", { class: "meta", text: meta }) : null,
-        h("div", { class: "asked", text: t.labelled(t.matchField[item.match.field], item.match.text) })
-      ),
-      here ? h("span", { class: "muted", text: t.inThisWindow }) : h("button", {
-        class: "btn",
-        text: t.jump,
-        attrs: { type: "button" },
-        on: {
-          click: (event) => {
-            event.stopPropagation();
-            if (item.hostId) this.options.openThread(item.threadId, item.hostId);
-            else this.options.openThread(item.threadId);
-            this.#setOpen(false);
-          }
-        }
-      })
-    );
-  }
-  /** One PR or issue: what it is, where it came from, what was asked there, and a way back. */
-  #refRow(ref, currentThread, isNews) {
-    const h = this.#h;
-    const t = this.#t;
-    const now = this.#model?.now ?? Date.now();
-    const origin = ref.origin;
-    const here = origin?.threadId === currentThread;
-    const link = h("a", {
-      class: "ref-link",
-      text: `#${ref.number}${ref.title ? ` ${ref.title}` : ""}`,
-      title: ref.url,
-      attrs: { href: ref.url, target: "_blank", rel: "noopener noreferrer" }
-    });
-    link.addEventListener("click", () => {
-      if (isNews) void this.options.call?.("refs.seen", { key: ref.key });
-    });
-    const meta = [
-      isNews && ref.activity ? `${t.reason(ref.activity.reason)} \xB7 ${t.time(ref.activity.at, now)}` : null,
-      `${t.kind[ref.kind]}${ref.state ? ` \xB7 ${t.refState[ref.state]}` : ""}`,
-      ref.repo,
-      origin ? (here ? t.inThisWindow : t.fromWindow(origin.title ?? origin.threadId.slice(0, 8))) + (origin.turn ? ` ${t.turn(origin.turn)}` : "") : null
-    ].filter(Boolean).join(" \xB7 ");
-    const jump = origin && !here ? h("button", {
-      class: "btn",
-      text: t.jump,
-      attrs: { type: "button" },
-      on: {
-        click: (event) => {
-          event.stopPropagation();
-          void this.options.call?.("refs.seen", { key: ref.key });
-          if (origin.hostId) this.options.openThread(origin.threadId, origin.hostId);
-          else this.options.openThread(origin.threadId);
-          this.#setOpen(false);
-        }
-      }
-    }) : null;
-    return h(
-      "div",
-      { class: `row ref${isNews ? " news" : ""}` },
-      icon(this.#doc, isNews ? "bell" : "open", "mark"),
-      h(
-        "div",
-        { class: "main" },
-        link,
-        h("div", { class: "meta", text: meta }),
-        origin?.prompt ? h("div", { class: "asked", text: t.asked(origin.prompt) }) : null,
-        ref.note ? h("div", { class: "asked", text: t.noteLabel(ref.note) }) : null
-      ),
-      jump
-    );
-  }
-  // -------------------------------------------------------------------------------------------
-  // Small builders
-  #closeButton() {
-    return this.#iconButton("close", this.#t.collapse, () => this.#setOpen(false));
-  }
-  #iconButton(name, label, onClick) {
-    const button = this.#h("button", {
-      class: "icon",
-      title: label,
-      attrs: { type: "button", "aria-label": label },
-      on: {
-        click: (event) => {
-          event.stopPropagation();
-          onClick();
-        }
-      }
-    });
-    button.append(icon(this.#doc, name));
-    return button;
-  }
-  /**
-   * A button that acts on a second click within three seconds, for what cannot be undone. The armed
-   * state lives outside the button, so a redraw of the card in between keeps it; screen readers hear
-   * that it waits. An icon button shows its words while it waits.
-   */
-  #confirmButton(key, label, onConfirm, options = {}) {
-    const button = this.#h("button", { title: label, attrs: { type: "button" } });
-    const idle = () => {
-      button.removeAttribute("data-confirm");
-      if (options.icon) {
-        button.className = "icon";
-        button.setAttribute("aria-label", label);
-        button.replaceChildren(icon(this.#doc, options.icon));
-      } else {
-        button.className = `btn ${options.className ?? ""}`.trim();
-        button.textContent = label;
-      }
-    };
-    const armed = () => {
-      button.setAttribute("data-confirm", "");
-      button.className = `btn ${options.icon ? "" : options.className ?? ""}`.trim();
-      button.removeAttribute("aria-label");
-      button.textContent = this.#t.confirm;
-    };
-    if (this.#confirming.has(key)) armed();
-    else idle();
-    this.#confirmResets.set(key, idle);
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const waiting = this.#t.armed(label);
-      const timer = this.#confirming.get(key);
-      if (timer !== void 0) {
-        clearTimeout(timer);
-        this.#confirming.delete(key);
-        if (this.#live.textContent === waiting) this.#live.textContent = "";
-        idle();
-        onConfirm();
-        return;
-      }
-      this.#confirming.set(
-        key,
-        setTimeout(() => {
-          this.#confirming.delete(key);
-          if (this.#live.textContent === waiting) this.#live.textContent = "";
-          this.#confirmResets.get(key)?.();
-        }, CONFIRM_MS)
-      );
-      armed();
-      this.#live.textContent = waiting;
-    });
-    return button;
-  }
-  /** An inline editor: Enter or leaving the field saves, Escape cancels. */
-  #editor(value, placeholder, save) {
-    const input = this.#h("input", { class: "field", attrs: { type: "text", placeholder, "data-autofocus": "", "aria-label": placeholder } });
-    input.value = value;
-    let settled = false;
-    const finish = (commit) => {
-      if (settled) return;
-      settled = true;
-      this.#editing = null;
-      const text = input.value.trim();
-      if (commit && text !== value.trim()) save(text);
-      else this.#renderCard();
-    };
-    input.addEventListener("keydown", (event) => {
-      if (event.isComposing) return;
-      if (event.key === "Enter") {
-        event.preventDefault();
-        finish(true);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        finish(false);
-      }
-    });
-    input.addEventListener("blur", () => finish(true));
-    return input;
-  }
-  /** A dashed "add" field that stays put for several entries in a row. */
-  #adder(placeholder, add) {
-    const input = this.#h("input", { class: "field add", attrs: { type: "text", placeholder, "aria-label": placeholder } });
-    input.addEventListener("keydown", (event) => {
-      if (event.isComposing) return;
-      if (event.key === "Enter") {
-        event.preventDefault();
-        const text = input.value.trim();
-        if (!text) return;
-        input.value = "";
-        void add(text);
-      } else if (event.key === "Escape") {
-        event.stopPropagation();
-        input.value = "";
-        input.blur();
-      }
-    });
-    return input;
-  }
-  #section(title, ...children2) {
-    return this.#h("div", { class: "section" }, this.#h("div", { class: "section-title", text: title }), ...children2);
   }
 };
 
 // src/ui/controller.ts
+function summarizingOf(result) {
+  const ids = result.summarizer?.summarizing;
+  return Array.isArray(ids) && ids.length ? ids.filter((id) => typeof id === "string").slice(0, SUMMARIZING_LISTED) : void 0;
+}
 var POLL_MS = 2e3;
 var MAX_BACKOFF_MS = 3e4;
 var FLASH_MS = 3e3;
@@ -1603,13 +3717,10 @@ function startController(adapter) {
           await adapter.invoke("mutate", { ...params, ...hostParams(adapter, params.threadId) });
           await refresh();
         },
-        spawn: async (spinoffId) => {
-          if (!current) return;
-          await adapter.invoke("spawn", { threadId: current, spinoffId, ...hostParams(adapter, current) });
-          await refresh();
-        },
         openThread: (threadId, hostId) => hostId ? adapter.openThread(threadId, hostId) : adapter.openThread(threadId),
         call: (method, params) => adapter.invoke(method, params),
+        refresh: () => refresh(),
+        hostOf: (threadId) => hostParams(adapter, threadId).hostId,
         anchor: () => adapter.anchor(),
         storage: safeStorage(view)
       });
@@ -1633,7 +3744,8 @@ function startController(adapter) {
       settings: data?.settings ?? DEFAULT_SETTINGS,
       offline,
       now: Date.now(),
-      alerts: data?.alerts ?? []
+      alerts: data?.alerts ?? [],
+      summarizing: Boolean(current && data?.summarizing?.includes(current))
     });
   };
   const loadView = async () => {
@@ -1676,6 +3788,7 @@ function startController(adapter) {
       const wasOffline = offline;
       offline = false;
       if (result.state) {
+        const summarizing = summarizingOf(result);
         data = {
           state: result.state,
           info: result.info ?? {},
@@ -1684,6 +3797,7 @@ function startController(adapter) {
           alerts: result.alerts ?? [],
           parents: result.parents ?? {},
           hosts: result.hosts ?? {},
+          ...summarizing ? { summarizing } : {},
           ...result.command ? { command: result.command } : {},
           ...result.reveal ? { reveal: result.reveal } : {}
         };
@@ -1761,191 +3875,12 @@ function startController(adapter) {
   };
 }
 
-// src/ui/hover/strings.ts
-var HOST_STATES_ZH = { connected: "\u5DF2\u8FDE\u63A5", connecting: "\u8FDE\u63A5\u4E2D", "auth-error": "\u8BA4\u8BC1\u5931\u8D25", offline: "\u79BB\u7EBF", disabled: "\u5DF2\u505C\u7528", unknown: "\u72B6\u6001\u672A\u77E5" };
-var HOST_STATES_EN = { connected: "Connected", connecting: "Connecting", "auth-error": "Auth error", offline: "Offline", disabled: "Disabled", unknown: "State unknown" };
-var REASONS_ZH = {
-  comment: "\u6709\u65B0\u8BC4\u8BBA",
-  review: "\u6709\u65B0\u8BC4\u5BA1",
-  approved: "\u8BC4\u5BA1\u901A\u8FC7",
-  changes_requested: "\u8981\u6C42\u4FEE\u6539",
-  merged: "\u5DF2\u5408\u5E76",
-  review_requested: "\u8BF7\u4F60 review",
-  mention: "\u63D0\u5230\u4E86\u4F60",
-  state_change: "\u72B6\u6001\u53D8\u4E86",
-  assign: "\u6307\u6D3E\u7ED9\u4F60",
-  ci_activity: "CI \u6709\u7ED3\u679C",
-  team_mention: "\u63D0\u5230\u4E86\u4F60\u7684\u56E2\u961F"
-};
-var REASONS_EN = {
-  comment: "New comment",
-  review: "New review",
-  approved: "Approved",
-  changes_requested: "Changes requested",
-  merged: "Merged",
-  review_requested: "Review requested",
-  mention: "You were mentioned",
-  state_change: "State changed",
-  assign: "Assigned to you",
-  ci_activity: "CI finished",
-  team_mention: "Your team was mentioned"
-};
-function relative2(at, now, locale) {
-  const zh4 = locale === "zh-CN";
-  const minutes = Math.round((now - at) / 6e4);
-  if (minutes < 1) return zh4 ? "\u521A\u521A" : "just now";
-  if (minutes < 60) return zh4 ? `${minutes} \u5206\u949F\u524D` : `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return zh4 ? `${hours} \u5C0F\u65F6\u524D` : `${hours} h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return zh4 ? `${days} \u5929\u524D` : `${days} d ago`;
-  const date = new Date(at);
-  return zh4 ? `${date.getMonth() + 1}\u6708${date.getDate()}\u65E5` : date.toLocaleDateString("en", { month: "short", day: "numeric" });
-}
-var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-var zh2 = {
-  locale: "zh-CN",
-  draft: "\u672A\u51DD\u7EC3",
-  draftTip: "\u8FD8\u6CA1\u6709\u4E3B\u7EBF\uFF1A\u6807\u9898\u3001\u6807\u7B7E\u548C\u8D77\u56E0\u6682\u53D6\u81EA\u5BF9\u8BDD\u6807\u9898\u3001\u5DE5\u4F5C\u533A\u3001\u63D0\u5230\u7684 PR \u548C\u7B2C\u4E00\u53E5\u8BDD\u3002\u5F00\u7740\u81EA\u52A8\u51DD\u7EC3\u65F6\uFF0C\u5BF9\u8BDD\u6709\u65B0\u56DE\u590D\u540E\u4E00\u4E24\u5206\u949F\u5185\u4F1A\u81EA\u52A8\u51DD\u7EC3\uFF1B\u4E5F\u53EF\u4EE5\u70B9\u300C\u7ACB\u5373\u51DD\u7EC3\u300D\u3002",
-  status: { active: "\u8FDB\u884C\u4E2D", paused: "\u6682\u505C", done: "\u5B8C\u6210" },
-  live: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", idle: "\u7A7A\u95F2", unknown: "\u72B6\u6001\u672A\u77E5" },
-  milestones: "\u91CC\u7A0B\u7891",
-  noMilestones: "\u8FD8\u6CA1\u6709\u8BB0\u5F55\u91CC\u7A0B\u7891",
-  doing: "\u6B63\u5728\u505A",
-  inChild: (title) => `\u5B50\u5BF9\u8BDD\u300C${title}\u300D`,
-  earlierMilestones: (count) => `\u8FD8\u6709 ${count} \u4E2A\u66F4\u65E9\u7684\u91CC\u7A0B\u7891`,
-  earlierTasks: (count) => `\u8FD8\u6709 ${count} \u9879\u5DF2\u5B8C\u6210`,
-  children: (count) => `\u5B50\u5BF9\u8BDD\uFF08${count}\uFF09`,
-  moreChildren: (count) => `\u8FD8\u6709 ${count} \u4E2A\u5B50\u5BF9\u8BDD`,
-  from: "\u6765\u81EA\uFF1A",
-  related: "\u5173\u8054\uFF1A",
-  refs: "PR \u4E0E Issue",
-  moreRefs: (count) => `\u8FD8\u6709 ${count} \u4E2A`,
-  kind: { pr: "PR", issue: "Issue" },
-  refState: { open: "\u8FDB\u884C\u4E2D", closed: "\u5DF2\u5173\u95ED", merged: "\u5DF2\u5408\u5E76", unknown: "\u72B6\u6001\u5F85\u786E\u8BA4" },
-  origin: "\u8D77\u56E0\uFF1A",
-  lastPrompt: "\u6700\u8FD1\u8BF7\u6C42\uFF1A",
-  loading: "\u6B63\u5728\u8BFB\u53D6\u2026",
-  failed: (message) => `\u8BFB\u53D6\u5931\u8D25\uFF1A${message}`,
-  noThread: "\u627E\u4E0D\u5230\u8FD9\u4E2A\u5BF9\u8BDD",
-  badResponse: "\u540E\u53F0\u8FD4\u56DE\u7684\u6570\u636E\u65E0\u6CD5\u8BC6\u522B",
-  open: (title) => `\u6253\u5F00\u300C${title}\u300D`,
-  spinoffs: "\u5F15\u7533\u95EE\u9898",
-  spawnChild: "\u5F00\u5B50\u5BF9\u8BDD",
-  newChild: "\uFF0B \u5F00\u5B50\u5BF9\u8BDD",
-  newChildHint: "\u65B0\u95EE\u9898\u4E00\u53E5\u8BDD\uFF0C\u4F8B\u5982\uFF1A\u89C6\u9891\u70B9\u4E0D\u5F00",
-  confirm: "\u518D\u70B9\u4E00\u6B21\u786E\u8BA4",
-  cancel: "\u53D6\u6D88",
-  spawning: "\u6B63\u5728\u5F00\u5B50\u5BF9\u8BDD\u2026",
-  spawned: (title) => `\u5DF2\u5F00\u5B50\u5BF9\u8BDD\u300C${title}\u300D`,
-  spawnFailed: (message) => `\u6CA1\u6709\u5F00\u6210\uFF1A${message}`,
-  spawnPending: "\u6B63\u5728\u6253\u5F00\u5B50\u5BF9\u8BDD\uFF1Acodexhost \u8FD8\u6CA1\u7B54\u590D\uFF0C\u5F00\u597D\u540E\u4F1A\u51FA\u73B0\u5728\u672C\u5BF9\u8BDD\u4E0B\u65B9\uFF0C\u5148\u4E0D\u8981\u518D\u70B9",
-  armed: (label) => `${label}\uFF1A3 \u79D2\u5185\u518D\u70B9\u4E00\u6B21\u786E\u8BA4`,
-  openIt: "\u6253\u5F00",
-  news: "PR \u4E0E Issue \u65B0\u52A8\u6001",
-  reason: (reason) => REASONS_ZH[reason] ?? "\u6709\u65B0\u52A8\u6001",
-  seen: "\u77E5\u9053\u4E86",
-  summary: (count) => `${count} \u6761 PR \u4E0E Issue \u65B0\u52A8\u6001`,
-  summaryTip: (count) => `${count} \u6761 PR \u4E0E Issue \u65B0\u52A8\u6001\uFF0C\u5B83\u4EEC\u6240\u5728\u7684\u5BF9\u8BDD\u5728\u4FA7\u680F\u91CC\u770B\u4E0D\u5230\uFF08\u5728\u6536\u8D77\u7684\u5206\u7EC4\u91CC\u3001\u6EDA\u51FA\u4E86\u5217\u8868\u6216\u6CA1\u6709\u5217\u51FA\uFF09`,
-  openConversation: "\u6253\u5F00\u5BF9\u8BDD",
-  fromConversation: (title, turn) => turn > 0 ? `\u6765\u81EA\u5BF9\u8BDD\u300C${title}\u300D\u7B2C ${turn} \u8F6E` : `\u6765\u81EA\u5BF9\u8BDD\u300C${title}\u300D`,
-  summarized: (time) => `\u6A21\u578B\u51DD\u7EC3 \xB7 ${time}`,
-  resummarize: "\u21BB \u91CD\u65B0\u51DD\u7EC3",
-  summarizeNow: "\u21BB \u7ACB\u5373\u51DD\u7EC3",
-  summarizing: "\u51DD\u7EC3\u4E2D\u2026",
-  noSummarizer: "\u6CA1\u6709\u51DD\u7EC3\uFF1A\u6309\u8BBE\u7F6E\uFF0CClaude Code \u548C Codex \u4EE5\u5916\u7684 Agent \u7684\u5BF9\u8BDD\u4E0D\u53D1\u7ED9\u6A21\u578B\u3002\u8981\u51DD\u7EC3\uFF0C\u8BF7\u5728\u603B\u89C8\u9875\u300C\u8BBE\u7F6E\u300D\u91CC\u4E3A\u300C\u5176\u4ED6 Agent\uFF08\u5982 pi\u3001DeepSeek\u3001Grok\uFF09\u7684\u5BF9\u8BDD\u300D\u9009\u4E00\u4E2A\u6A21\u578B\u3002",
-  attach: "\u6DFB\u52A0\u7167\u7247\u3001\u6587\u4EF6\u6216\u89C6\u9891",
-  attachTip: "\u6DFB\u52A0\u7167\u7247\u3001\u6587\u4EF6\u6216\u89C6\u9891\uFF1B\u4E5F\u53EF\u4EE5\u7C98\u8D34\u622A\u56FE\uFF0C\u6216\u628A\u6587\u4EF6\u62D6\u8FDB\u5361\u7247",
-  detach: (name) => `\u79FB\u9664\u300C${name}\u300D`,
-  uploading: (percent) => `\u6B63\u5728\u4E0A\u4F20\u9644\u4EF6 ${percent}%`,
-  dropHere: "\u677E\u5F00\u5373\u53EF\u6DFB\u52A0\u9644\u4EF6",
-  tooLarge: (name, limit) => `\u300C${name}\u300D\u8D85\u8FC7 ${limit}\uFF0C\u6CA1\u6709\u52A0\u4E0A`,
-  tooMany: (count) => `\u6700\u591A\u9644\u5E26 ${count} \u4E2A\u6587\u4EF6`,
-  tooMuch: (limit) => `\u9644\u4EF6\u5408\u8BA1\u4E0D\u80FD\u8D85\u8FC7 ${limit}`,
-  host: (name, state) => `${name ?? "\u53E6\u4E00\u53F0\u7535\u8111"} \xB7 ${HOST_STATES_ZH[state]}`,
-  hostTip: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF08codexhost Web \u8FDE\u63A5\u7684\u8FDC\u7A0B\u4E3B\u673A\uFF09\uFF0C\u7ECF\u672C\u673A\u7684 codexhost \u8BFB\u53D6\uFF0C\u5728\u672C\u673A\u51DD\u7EC3",
-  remoteFiles: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF0C\u5B50\u5BF9\u8BDD\u4E5F\u5F00\u5728\u90A3\u91CC\uFF0C\u90A3\u53F0\u7535\u8111\u8BFB\u4E0D\u5230\u672C\u673A\u7684\u6587\u4EF6\uFF0C\u6240\u4EE5\u4E0D\u80FD\u9644\u5E26\u7167\u7247\u3001\u6587\u4EF6\u6216\u89C6\u9891",
-  time: (at, now) => relative2(at, now, "zh-CN"),
-  date: (at) => new Date(at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })
-};
-var en2 = {
-  locale: "en",
-  draft: "Not summarized",
-  draftTip: "No mainline yet: the title, tags and origin come from the conversation's title, workspace, the PRs it mentions and its first message. With automatic summaries on, a model summarizes it a minute or two after a new reply; or click Summarize now.",
-  status: { active: "Active", paused: "Paused", done: "Done" },
-  live: { running: "Running", waiting: "Needs you", idle: "Idle", unknown: "Unknown" },
-  milestones: "Milestones",
-  noMilestones: "No milestones yet",
-  doing: "Doing",
-  inChild: (title) => `In child "${title}"`,
-  earlierMilestones: (count) => plural(count, "earlier milestone"),
-  earlierTasks: (count) => `${count} more done`,
-  children: (count) => `Child conversations (${count})`,
-  moreChildren: (count) => `${count} more`,
-  from: "From:",
-  related: "Linked to:",
-  refs: "PRs and issues",
-  moreRefs: (count) => `${count} more`,
-  kind: { pr: "PR", issue: "Issue" },
-  refState: { open: "Open", closed: "Closed", merged: "Merged", unknown: "Status unknown" },
-  origin: "Started with:",
-  lastPrompt: "Last request:",
-  loading: "Loading\u2026",
-  failed: (message) => `Could not load: ${message}`,
-  noThread: "This conversation was not found",
-  badResponse: "The backend sent something unexpected",
-  open: (title) => `Open "${title}"`,
-  spinoffs: "Spin-offs",
-  spawnChild: "Open child",
-  newChild: "+ Child conversation",
-  newChildHint: "The new problem in one line",
-  confirm: "Click again to confirm",
-  cancel: "Cancel",
-  spawning: "Opening the child conversation\u2026",
-  spawned: (title) => `Opened child conversation "${title}"`,
-  spawnFailed: (message) => `Could not open it: ${message}`,
-  spawnPending: "Opening the child conversation: no answer from codexhost yet; it shows up under this conversation once it opens",
-  armed: (label) => `${label}: click again within 3 seconds to confirm`,
-  openIt: "Open",
-  news: "PR and issue news",
-  reason: (reason) => REASONS_EN[reason] ?? "New activity",
-  seen: "Got it",
-  summary: (count) => `${count} new on your PRs and issues`,
-  summaryTip: (count) => `${count} new on your PRs and issues, from conversations the sidebar does not show (in a collapsed group, scrolled away, or not listed)`,
-  openConversation: "Open conversation",
-  fromConversation: (title, turn) => turn > 0 ? `From "${title}", turn ${turn}` : `From "${title}"`,
-  summarized: (time) => `Summarized ${time}`,
-  resummarize: "\u21BB Summarize again",
-  summarizeNow: "\u21BB Summarize now",
-  summarizing: "Summarizing\u2026",
-  noSummarizer: "Not summarized: the settings send no conversation of an agent other than Claude Code and Codex to a model. To summarize it, choose a model under \u201CConversations of other agents (pi, DeepSeek, Grok, \u2026)\u201D in the overview's Settings tab.",
-  attach: "Add photos, files or videos",
-  attachTip: "Add photos, files or videos. You can also paste a screenshot or drop files on the card.",
-  detach: (name) => `Remove "${name}"`,
-  uploading: (percent) => `Uploading ${percent}%`,
-  dropHere: "Drop to attach",
-  tooLarge: (name, limit) => `"${name}" is over ${limit} and was left out`,
-  tooMany: (count) => `At most ${count} files`,
-  tooMuch: (limit) => `Attachments may add up to ${limit} at most`,
-  host: (name, state) => `${name ?? "Another computer"} \xB7 ${HOST_STATES_EN[state]}`,
-  hostTip: "This conversation is on another computer (a remote host connected to codexhost Web); it is read through codexhost on this machine and summarized here",
-  remoteFiles: "This conversation is on another computer, where the child opens too, and that computer cannot read files on this one, so no photos, files or videos can go along",
-  time: (at, now) => relative2(at, now, "en"),
-  date: (at) => new Date(at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })
-};
-function hoverStrings(locale) {
-  return locale === "zh-CN" ? zh2 : en2;
-}
-function hoverLocale(doc) {
-  return localeOf(doc.documentElement.lang || doc.defaultView?.navigator.language);
-}
-
 // src/core/favorites.ts
 var ANNOTATION = /:{1,2}codex-annotation\{[^}]*\}[ \t]*/gu;
 function cleanPassage(text) {
   return text.replace(ANNOTATION, "").trim();
 }
-function skeleton(text) {
+function skeleton2(text) {
   let out = "";
   const source = text.replace(ANNOTATION, "").replace(/^\s*(?:```|~~~)[^\n]*$/gmu, "").replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1");
   for (const char of source) if (KEPT.test(char)) out += char.toLowerCase();
@@ -1955,8 +3890,8 @@ var KEPT = /[\p{L}\p{N}]/u;
 var NEEDLE_MIN = 6;
 var NEEDLE_MAX = 40;
 function needlesOf(text, count = 3) {
-  const lines = cleanPassage(text).split(/\n+/u).map((line) => skeleton(line)).filter((line) => line.length >= NEEDLE_MIN).sort((a, b) => b.length - a.length).map((line) => line.slice(0, NEEDLE_MAX));
-  const whole = skeleton(text);
+  const lines = cleanPassage(text).split(/\n+/u).map((line) => skeleton2(line)).filter((line) => line.length >= NEEDLE_MIN).sort((a, b) => b.length - a.length).map((line) => line.slice(0, NEEDLE_MAX));
+  const whole = skeleton2(text);
   if (!lines.length && whole.length >= NEEDLE_MIN) lines.push(whole.slice(0, NEEDLE_MAX));
   return [...new Set(lines)].slice(0, count);
 }
@@ -2013,7 +3948,7 @@ var EDGE2 = 40;
 function findPassage(doc, passage) {
   const { text, spots } = textMap(doc);
   if (!text) return null;
-  const whole = skeleton(passage);
+  const whole = skeleton2(passage);
   let start = -1;
   let end = -1;
   if (whole.length >= FULL_MIN && whole.length <= FULL_MAX) {
@@ -2033,7 +3968,7 @@ function findPassage(doc, passage) {
     if (anchor < 0) return null;
     start = anchor;
     end = anchor + needle.length;
-    const lines = cleanPassage(passage).split(/\n+/u).map((line) => skeleton(line)).filter((line) => line.length >= 2);
+    const lines = cleanPassage(passage).split(/\n+/u).map((line) => skeleton2(line)).filter((line) => line.length >= 2);
     const first = lines[0]?.slice(0, EDGE2);
     const last = lines[lines.length - 1]?.slice(-EDGE2);
     if (first) {
@@ -2070,7 +4005,7 @@ var REPLACE_MS = [120, 360];
 var FEEDBACK_MS = 1400;
 var FAILED_MS = 2600;
 var HIGHLIGHT_MS = 12e3;
-var TOAST_MS2 = 3200;
+var TOAST_MS = 3200;
 var REVEAL_FOR_MS = 16e3;
 var REVEAL_EVERY_MS = 450;
 var REVEAL_SCROLL_AFTER_MS = 1800;
@@ -2087,8 +4022,8 @@ var zh3 = {
   full: "\u6536\u85CF\u5DF2\u6EE1\uFF0C\u8BF7\u5728\u603B\u89C8\u9875\u5220\u9664\u4E0D\u7528\u7684\u6536\u85CF",
   busy: "\u6B63\u5728\u5199\u5165\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5",
   cause: (code, message) => strings("zh-CN").error(code, message),
-  title: "\u6536\u85CF\u8FD9\u6BB5\uFF1A\u5728\u300C\u7B2C\u4E8C\u5927\u8111\u300D\u9875\u9762\u7684\u300C\u6536\u85CF\u300D\u9875\u7B7E\u91CC\u53EF\u4EE5\u627E\u5230",
-  notFound: "\u6CA1\u5728\u5BF9\u8BDD\u91CC\u627E\u5230\u8FD9\u6BB5\u539F\u6587\uFF0C\u5B83\u53EF\u80FD\u5728\u5F88\u65E9\u7684\u8F6E\u6B21\uFF0C\u6216\u5DF2\u88AB\u6539\u52A8"
+  title: "\u6536\u85CF\u8FD9\u6BB5",
+  notFound: "\u6CA1\u5728\u5BF9\u8BDD\u91CC\u627E\u5230\u8FD9\u6BB5\u539F\u6587"
 };
 var en3 = {
   save: "Save",
@@ -2099,8 +4034,8 @@ var en3 = {
   full: "the saved passages are full; delete some in the overview",
   busy: "busy; try again in a moment",
   cause: (code, message) => strings("en").error(code, message),
-  title: "Save this passage: find it in the Favorites tab of the Second Brain page",
-  notFound: "The saved passage is not in this conversation on screen; it may be in a very early turn, or changed"
+  title: "Save this passage",
+  notFound: "The saved passage was not found in this conversation"
 };
 function failureReason(t, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -2112,12 +4047,12 @@ function failureReason(t, error) {
 function favoriteStrings(locale) {
   return locale === "zh-CN" ? zh3 : en3;
 }
-var CSS = `
+var FAVORITES_CSS = `
 :host { all: initial; }
+${tokenCss(".root")}
 .fav, .toast {
   position: fixed;
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   pointer-events: auto;
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -2125,26 +4060,26 @@ var CSS = `
 .fav {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: #1f1f1f;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  padding: 0 9px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font: 11.5px/1 var(--sb-mono);
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-.fav:hover { background: #333; }
-.fav:focus-visible { outline: 2px solid #f5c518; outline-offset: 1px; }
-.fav .star { color: #f5c518; font-size: 12px; }
-.fav[data-state="saved"] .star, .fav[data-state="again"] .star { color: #4ade80; }
-.fav[data-state="failed"] .star { color: #f87171; }
-.fav[data-state="saving"] { cursor: progress; opacity: 0.85; }
+.fav:hover { background: var(--sb-hover); }
+.fav:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
+.fav .star { color: var(--sb-accent); font-size: 12px; }
+.fav[data-state="saved"] .star, .fav[data-state="again"] .star { color: var(--sb-ok); }
+.fav[data-state="failed"] .star { color: var(--sb-danger); }
+.fav[data-state="saving"] { color: var(--sb-muted); cursor: progress; }
 /* A failure says why on the button; a long reason is cut, and its whole text is the tooltip. */
 .fav .label { max-width: min(420px, calc(100vw - 64px)); overflow: hidden; text-overflow: ellipsis; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -2153,12 +4088,14 @@ var CSS = `
   transform: translateX(-50%);
   max-width: min(520px, calc(100vw - 32px));
   padding: 8px 14px;
-  border-radius: 10px;
-  background: rgba(31, 31, 31, 0.94);
-  color: #fff;
-  font-size: 12.5px;
-  line-height: 1.45;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--sb-line);
+  border-radius: 6px;
+  background: var(--sb-surface);
+  -webkit-backdrop-filter: var(--sb-blur);
+  backdrop-filter: var(--sb-blur);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-fg);
+  font: 12.5px/1.5 var(--sb-sans);
 }
 [hidden] { display: none !important; }
 `;
@@ -2256,6 +4193,8 @@ var ConversationFavorites = class {
   /** Says how saving went, for screen readers. */
   #status;
   #toast;
+  /** Holds the button and the toast, in the page's light or dark. */
+  #root;
   #cleanup = [];
   #timers = /* @__PURE__ */ new Set();
   #unmount = void 0;
@@ -2290,7 +4229,7 @@ var ConversationFavorites = class {
     style.zIndex = "2147483002";
     style.pointerEvents = "none";
     const shadow = this.#host.attachShadow({ mode: "open" });
-    adoptStyles(shadow, CSS);
+    adoptStyles(shadow, FAVORITES_CSS);
     this.#label = h("span", { class: "label", text: this.#t.save });
     this.#button = h(
       "button",
@@ -2300,7 +4239,9 @@ var ConversationFavorites = class {
     );
     this.#status = h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
     this.#toast = h("div", { class: "toast", attrs: { role: "status", hidden: "" } });
-    shadow.append(this.#button, this.#status, this.#toast);
+    this.#root = h("div", { class: "root" }, this.#button, this.#status, this.#toast);
+    applyLook(this.#root, void 0);
+    shadow.append(this.#root);
     this.#button.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -2432,6 +4373,7 @@ var ConversationFavorites = class {
       this.#hideButton();
       return;
     }
+    this.#applyScheme();
     this.#button.hidden = false;
     const measured = this.#button.getBoundingClientRect();
     const size = { width: measured.width || 64, height: 28 };
@@ -2448,6 +4390,16 @@ var ConversationFavorites = class {
     style.top = `${spot.top}px`;
     style.height = `${spot.height}px`;
     this.#report({ shown: true, beside: Boolean(toolbar), toolbar: toolbar ? [toolbar.left, toolbar.top, toolbar.width, toolbar.height].map(Math.round) : null, at: [spot.left, spot.top] });
+  }
+  /** The page's light or dark, read when something is about to show. */
+  #applyScheme() {
+    let scheme;
+    try {
+      scheme = detectScheme(this.#doc);
+    } catch {
+      scheme = "light";
+    }
+    if (this.#root.getAttribute("data-scheme") !== scheme) this.#root.setAttribute("data-scheme", scheme);
   }
   #hideButton() {
     clearTimeout(this.#feedbackTimer);
@@ -2487,6 +4439,7 @@ var ConversationFavorites = class {
   // -------------------------------------------------------------------------------------------
   // Showing a saved passage again
   #onData(data) {
+    applyLook(this.#root, data.settings);
     const reveal = data.reveal;
     if (!reveal || this.#revealed.has(reveal.id) || reveal.threadId !== this.#controller.current()) return;
     this.#revealed.add(reveal.id);
@@ -2578,12 +4531,13 @@ var ConversationFavorites = class {
   }
   #showToast(text) {
     clearTimeout(this.#toastTimer);
+    this.#applyScheme();
     this.#toast.textContent = text;
     this.#toast.style.top = "64px";
     this.#toast.hidden = false;
     this.#toastTimer = setTimeout(() => {
       this.#toast.hidden = true;
-    }, TOAST_MS2);
+    }, TOAST_MS);
   }
   /**
    * Tells the backend log where the button went and how showing a passage went (rate limited there),
@@ -2598,422 +4552,11 @@ var ConversationFavorites = class {
   }
 };
 
-// src/ui/hover/card.ts
-var DONE_MILESTONES_SHOWN = 3;
-var DONE_TASKS_SHOWN = 3;
-var CHILDREN_SHOWN = 6;
-var REFS_SHOWN = 3;
-var COMPOSE_IDLE = { open: false, text: "", files: [], armed: null, busy: false };
-var shortId = (threadId) => `#${threadId.slice(0, 8)}`;
-function cardNodes(content, ctx) {
-  const { h, t } = ctx;
-  if (content.kind === "loading") return [h("div", { class: "note", text: t.loading })];
-  if (content.kind === "error") return [h("div", { class: "note error", attrs: { role: "alert" }, text: t.failed(content.message) })];
-  const view = content.view;
-  return [
-    news(view, ctx),
-    head(view, ctx),
-    relations(view, ctx),
-    prompts(view, ctx),
-    timeline(view, ctx),
-    spinoffs(view, ctx),
-    children(view, ctx),
-    refs(view, ctx),
-    compose(view, ctx)
-  ].filter((node) => node !== null);
-}
-function news(view, ctx) {
-  const { h, t, now } = ctx;
-  const fresh = view.refs.filter((ref) => ref.activity?.unseen);
-  if (!fresh.length) return null;
-  return section(
-    ctx,
-    "news",
-    t.news,
-    null,
-    ...fresh.map(
-      (ref) => h(
-        "div",
-        { class: "news-row", attrs: { "data-ref": ref.key } },
-        refRow(ref, ctx, () => ctx.actions.seen(ref.key)),
-        h(
-          "div",
-          { class: "news-meta" },
-          h("span", { text: `${t.reason(ref.activity.reason)} \xB7 ${t.time(ref.activity.at, now)}` }),
-          h("button", { class: "btn small", text: t.seen, attrs: { type: "button" }, on: { click: () => ctx.actions.seen(ref.key) } })
-        )
-      )
-    )
-  );
-}
-function spinoffs(view, ctx) {
-  const { h, t } = ctx;
-  const open = view.spinoffs.filter((spinoff) => spinoff.state === "open");
-  if (!open.length) return null;
-  return section(
-    ctx,
-    "spinoffs",
-    t.spinoffs,
-    null,
-    ...open.map(
-      (spinoff) => h(
-        "div",
-        { class: "spinoff", attrs: { "data-spinoff": spinoff.id } },
-        h("span", { class: "spinoff-text", text: spinoff.text }),
-        spawnButton(ctx, spinoff.id, () => ({ spinoffId: spinoff.id, text: spinoff.text }))
-      )
-    )
-  );
-}
-function spawnButton(ctx, key, target) {
-  const { h, t } = ctx;
-  const { armed, busy } = ctx.compose;
-  const mine = armed === key;
-  const uploading = ctx.compose.uploading;
-  return h("button", {
-    class: `btn spawn${mine ? " armed" : ""}`,
-    text: mine && busy ? uploading !== void 0 ? t.uploading(uploading) : t.spawning : mine ? t.confirm : t.spawnChild,
-    attrs: { type: "button", "data-spawn": key, disabled: busy ? "" : void 0 },
-    on: {
-      click: () => {
-        const what = target();
-        if (what) ctx.actions.spawn(what, key);
-      }
-    }
-  });
-}
-function compose(view, ctx) {
-  const { h, t } = ctx;
-  const state = ctx.compose;
-  const result = state.result ? state.result.ok ? h(
-    "div",
-    { class: "compose-result", attrs: { "data-ok": "" } },
-    h("span", { text: t.spawned(state.result.title) }),
-    (({ childThreadId, hostId }) => h("button", { class: "btn small", text: t.openIt, attrs: { type: "button" }, on: { click: () => ctx.actions.open(childThreadId, hostId) } }))(
-      state.result
-    )
-  ) : state.result.pending ? h("div", { class: "compose-result", attrs: { "data-pending": "" }, text: state.result.message }) : h("div", { class: "compose-result", attrs: { role: "alert" }, text: t.spawnFailed(state.result.message) }) : null;
-  if (!state.open)
-    return h(
-      "div",
-      { class: "compose" },
-      result,
-      ctx.summaryRefused ? h("div", { class: "compose-result summary-refused", attrs: { role: "alert" }, text: t.noSummarizer }) : null,
-      ctx.summaryFailed ? h("div", { class: "compose-result summary-refused", attrs: { role: "alert" }, text: ctx.summaryFailed }) : null,
-      h(
-        "div",
-        { class: "compose-links" },
-        h("button", { class: "more compose-open", text: t.newChild, attrs: { type: "button" }, on: { click: () => ctx.actions.compose(true) } }),
-        h("button", {
-          class: "more resummarize",
-          text: ctx.summarizing ? t.summarizing : view.draft ? t.summarizeNow : t.resummarize,
-          attrs: { type: "button", disabled: ctx.summarizing ? "" : void 0 },
-          on: { click: () => ctx.actions.summarize() }
-        })
-      )
-    );
-  const input = h("input", {
-    class: "compose-input",
-    attrs: { type: "text", placeholder: t.newChildHint, "aria-label": t.newChildHint, maxlength: "200", disabled: state.busy ? "" : void 0 }
-  });
-  input.value = state.text;
-  input.addEventListener("input", () => ctx.actions.type(input.value));
-  input.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.key !== "Enter") return;
-    event.preventDefault();
-    const text = input.value.trim();
-    if (text) ctx.actions.spawn({ text }, "new");
-  });
-  const attach = ctx.remote ? null : h("button", {
-    class: "attach",
-    text: "\u{1F4CE}",
-    title: t.attachTip,
-    attrs: { type: "button", "aria-label": t.attach, disabled: state.busy ? "" : void 0 },
-    on: { click: () => ctx.actions.attach() }
-  });
-  const notice = state.notice ?? (ctx.remote ? t.remoteFiles : void 0);
-  return h(
-    "div",
-    { class: "compose", attrs: { "data-open": "", "data-remote": ctx.remote ? "" : void 0 } },
-    result,
-    h("div", { class: "compose-field" }, input, attach),
-    state.files.length ? h("ul", { class: "attachments" }, ...state.files.map((file) => attachmentRow(file, ctx))) : null,
-    notice ? h("div", { class: "compose-notice", attrs: { role: "status" }, text: notice }) : null,
-    h(
-      "div",
-      { class: "compose-buttons" },
-      spawnButton(ctx, "new", () => {
-        const text = input.value.trim();
-        return text ? { text } : null;
-      }),
-      h("button", { class: "btn", text: t.cancel, attrs: { type: "button", disabled: state.busy ? "" : void 0 }, on: { click: () => ctx.actions.compose(false) } })
-    )
-  );
-}
-var KIND_ICON = { image: "\u{1F5BC}", video: "\u{1F3AC}", file: "\u{1F4C4}" };
-function attachmentRow(file, ctx) {
-  const { h, t } = ctx;
-  return h(
-    "li",
-    { class: "attachment", title: file.name, attrs: { "data-kind": file.kind, "data-file": file.id } },
-    h("span", { class: "attachment-icon", text: KIND_ICON[file.kind], attrs: { "aria-hidden": "true" } }),
-    h("span", { class: "attachment-name", text: file.name }),
-    h("span", { class: "attachment-size", text: formatSize(file.size) }),
-    h("button", {
-      class: "attachment-remove",
-      text: "\xD7",
-      title: t.detach(file.name),
-      attrs: { type: "button", "aria-label": t.detach(file.name), disabled: ctx.compose.busy ? "" : void 0 },
-      on: { click: () => ctx.actions.detach(file.id) }
-    })
-  );
-}
-function head(view, ctx) {
-  const { h, t, now } = ctx;
-  const status = view.threadStatus;
-  return h(
-    "div",
-    { class: "head" },
-    h(
-      "div",
-      { class: "title" },
-      h("span", { class: "title-text", text: view.title }),
-      view.draft ? h("span", { class: "chip draft", text: t.draft, title: t.draftTip }) : null
-    ),
-    h(
-      "div",
-      { class: "meta" },
-      view.draft ? null : h("span", { class: "state", text: t.status[view.status], attrs: { "data-state": view.status } }),
-      status !== "unknown" ? h("span", { class: "live", attrs: { "data-status": status } }, h("span", { class: "dot", attrs: { "data-status": status } }), t.live[status]) : null,
-      view.updatedAt ? h("span", { class: "when", text: t.time(view.updatedAt, now), title: t.date(view.updatedAt) }) : null,
-      view.summary ? h("span", { class: "when summarized", text: t.summarized(t.time(view.summary.at, now)), title: view.summary.model }) : null
-    ),
-    view.host ? h(
-      "div",
-      { class: "host", attrs: { "data-state": view.host.state }, title: t.hostTip },
-      h("span", { class: "dot", attrs: { "data-host": view.host.state, "aria-hidden": "true" } }),
-      h("span", { class: "host-text", text: t.host(view.host.name, view.host.state) })
-    ) : null,
-    view.tags.length ? h("div", { class: "tags" }, ...view.tags.map((tag) => h("span", { class: "chip", text: tag, title: tag }))) : null
-  );
-}
-function relations(view, ctx) {
-  const rows = [];
-  if (view.parent) rows.push(relationRow(ctx.t.from, view.parent, "parent", ctx));
-  if (view.related) rows.push(relationRow(ctx.t.related, view.related, "related", ctx));
-  return rows.length ? ctx.h("div", { class: "relations" }, ...rows) : null;
-}
-function relationRow(label, other, role, ctx) {
-  const { h, t } = ctx;
-  return h(
-    "button",
-    {
-      class: "rel",
-      title: t.open(other.title),
-      attrs: { type: "button", "data-role": role, "data-thread": other.threadId },
-      on: { click: () => ctx.actions.open(other.threadId, other.hostId) }
-    },
-    h("span", { class: "rel-label", text: label }),
-    h("span", { class: "dot", title: t.live[other.threadStatus], attrs: { "data-status": other.threadStatus } }),
-    h("span", { class: "rel-title", text: other.title })
-  );
-}
-function prompts(view, ctx) {
-  const { h, t, now } = ctx;
-  const lines = [];
-  const first = view.firstPrompt?.trim();
-  if (first) lines.push(h("div", { class: "prompt", attrs: { "data-role": "origin" } }, h("span", { class: "label", text: t.origin }), first));
-  const last = view.lastPrompt;
-  if (!view.now && last && last.text.trim() && last.text.trim() !== first)
-    lines.push(
-      h(
-        "div",
-        { class: "prompt", attrs: { "data-role": "last" } },
-        h("span", { class: "label", text: t.lastPrompt }),
-        last.text.trim(),
-        h("span", { class: "when", text: t.time(last.at, now) })
-      )
-    );
-  return lines.length ? h("div", { class: "prompts" }, ...lines) : null;
-}
-function section(ctx, role, title, count, ...children2) {
-  const { h } = ctx;
-  return h(
-    "section",
-    { class: "section", attrs: { "data-section": role } },
-    h("div", { class: "section-title" }, h("span", { text: title }), count ? h("span", { class: "count", text: count }) : null),
-    ...children2
-  );
-}
-function moreButton(ctx, text, what) {
-  return ctx.h("button", {
-    class: "more",
-    text,
-    attrs: { type: "button", "data-expand": what },
-    on: { click: () => ctx.actions.expand(what) }
-  });
-}
-function timeline(view, ctx) {
-  const { h, t } = ctx;
-  const milestones = view.milestones;
-  const count = view.progress.total > 0 ? `${view.progress.done}/${view.progress.total}` : null;
-  if (!milestones.length) {
-    if (view.draft) return null;
-    if (view.now)
-      return section(ctx, "milestones", t.milestones, count, h("ul", { class: "tasks" }, taskRow({ id: "now", text: view.now.text, done: false, at: view.now.at }, true, ctx)));
-    return section(ctx, "milestones", t.milestones, count, h("div", { class: "note", text: t.noMilestones }));
-  }
-  let leading = 0;
-  while (leading < milestones.length && milestones[leading]?.state === "done") leading += 1;
-  const folded = !ctx.expanded.has("milestones") && leading > DONE_MILESTONES_SHOWN + 1 ? leading - DONE_MILESTONES_SHOWN : 0;
-  const items = milestones.slice(folded).map((milestone) => milestoneRow(milestone, view, ctx));
-  return section(
-    ctx,
-    "milestones",
-    t.milestones,
-    count,
-    folded ? moreButton(ctx, t.earlierMilestones(folded), "milestones") : null,
-    h("ol", { class: "timeline" }, ...items)
-  );
-}
-function milestoneRow(milestone, view, ctx) {
-  const { h, t, now } = ctx;
-  const mark = milestone.state === "done" ? "\u2713" : milestone.state === "current" ? "\u25CF" : "\u25CB";
-  return h(
-    "li",
-    { class: "ms", attrs: { "data-state": milestone.state, "data-id": milestone.id } },
-    h("span", { class: "mark", text: mark, attrs: { "aria-hidden": "true" } }),
-    h(
-      "div",
-      { class: "ms-body" },
-      h(
-        "div",
-        { class: "ms-head" },
-        h("span", { class: "ms-title", text: milestone.title }),
-        milestone.state === "done" && milestone.doneAt ? h("span", { class: "when", text: t.time(milestone.doneAt, now), title: t.date(milestone.doneAt) }) : null
-      ),
-      milestone.state === "current" ? tasksOf(milestone, view, ctx) : null
-    )
-  );
-}
-function tasksOf(milestone, view, ctx) {
-  const tasks = Array.isArray(milestone.tasks) ? milestone.tasks : [];
-  const nowText = view.now?.text.trim();
-  const nowIndex = nowText ? tasks.findIndex((task) => !task.done && task.text.trim() === nowText) : -1;
-  const doneCount = tasks.filter((task) => task.done).length;
-  const folded = !ctx.expanded.has("tasks") && doneCount > DONE_TASKS_SHOWN + 1 ? doneCount - DONE_TASKS_SHOWN : 0;
-  const rows = [];
-  let skipped = 0;
-  tasks.forEach((task, index) => {
-    if (task.done && skipped < folded) {
-      skipped += 1;
-      return;
-    }
-    rows.push(taskRow(task, index === nowIndex, ctx));
-  });
-  if (view.now && nowIndex < 0) rows.push(taskRow({ id: "now", text: view.now.text, done: false, at: view.now.at }, true, ctx));
-  if (!rows.length) return null;
-  const list = ctx.h("ul", { class: "tasks" }, ...rows);
-  return folded ? ctx.h("div", null, moreButton(ctx, ctx.t.earlierTasks(folded), "tasks"), list) : list;
-}
-function taskRow(task, isNow, ctx) {
-  const { h, t } = ctx;
-  const kind = task.done ? "done" : isNow ? "now" : task.threadId ? "child" : "open";
-  const mark = { done: "\u2713", now: "\u25B8", child: "\u21B3", open: "\u25E6" }[kind];
-  const childId = task.threadId;
-  const childTitle = childId ? task.threadTitle ?? shortId(childId) : void 0;
-  return h(
-    "li",
-    { class: "task", attrs: { "data-kind": kind, "data-id": task.id } },
-    h("span", { class: "mark", text: mark, attrs: { "aria-hidden": "true" } }),
-    h(
-      "div",
-      { class: "task-body" },
-      h("span", { class: "task-text", text: task.text }),
-      isNow ? h("span", { class: "now-label", text: t.doing }) : null,
-      childId && childTitle ? h("button", {
-        class: "task-child",
-        text: t.inChild(childTitle),
-        title: t.open(childTitle),
-        attrs: { type: "button", "data-thread": childId },
-        on: { click: () => ctx.actions.open(childId) }
-      }) : null
-    )
-  );
-}
-function children(view, ctx) {
-  const { h, t } = ctx;
-  if (!view.children.length) return null;
-  const shown = ctx.expanded.has("children") ? view.children : view.children.slice(0, CHILDREN_SHOWN);
-  const rest = view.children.length - shown.length;
-  return section(
-    ctx,
-    "children",
-    t.children(view.children.length),
-    null,
-    ...shown.map((child) => {
-      const meta = [child.current, child.progress?.total ? `${child.progress.done}/${child.progress.total}` : null, child.draft ? t.draft : null].filter(Boolean).join(" \xB7 ");
-      return h(
-        "button",
-        {
-          class: "child",
-          title: t.open(child.title),
-          attrs: { type: "button", "data-thread": child.threadId },
-          on: { click: () => ctx.actions.open(child.threadId, child.hostId) }
-        },
-        h("span", { class: "dot", title: t.live[child.threadStatus], attrs: { "data-status": child.threadStatus } }),
-        h("span", { class: "child-body" }, h("span", { class: "child-title", text: child.title }), meta ? h("span", { class: "child-meta", text: meta }) : null)
-      );
-    }),
-    rest > 0 ? moreButton(ctx, t.moreChildren(rest), "children") : null
-  );
-}
-function refs(view, ctx) {
-  const { t } = ctx;
-  if (!view.refs.length) return null;
-  const shown = ctx.expanded.has("refs") ? view.refs : view.refs.slice(0, REFS_SHOWN);
-  const rest = view.refs.length - shown.length;
-  return section(
-    ctx,
-    "refs",
-    t.refs,
-    null,
-    ...shown.map((ref) => refRow(ref, ctx)),
-    rest > 0 ? moreButton(ctx, t.moreRefs(rest), "refs") : null
-  );
-}
-function refRow(ref, ctx, onFollow) {
-  const { h, t } = ctx;
-  const state = ref.state ?? "unknown";
-  const href = /^https:\/\//iu.test(ref.url) ? ref.url : void 0;
-  return h(
-    "a",
-    {
-      class: "ref",
-      title: ref.url,
-      attrs: { href, target: href ? "_blank" : void 0, rel: "noopener noreferrer", "data-ref": ref.key },
-      on: {
-        click: () => {
-          onFollow?.();
-          ctx.actions.followed();
-        }
-      }
-    },
-    h("span", { class: "ref-number", text: `${t.kind[ref.kind] ?? ref.kind} #${ref.number}` }),
-    h("span", { class: "ref-title", text: ref.title ?? ref.repo }),
-    h("span", { class: "ref-state", text: t.refState[state] ?? state, attrs: { "data-state": state } })
-  );
-}
-
 // src/ui/hover/layout.ts
-var CARD_WIDTH = 320;
+var CARD_WIDTH = 340;
 var GAP2 = 8;
 var EDGE3 = 8;
-var BADGE_GAP = 6;
-var BADGE_INSET = 10;
-var RIGHT_SHARE = 0.45;
 var LINE_MAX = 44;
-var CONTROL = "button, a[href], input, select, [role='button'], [role='menuitem'], [role='checkbox'], [role='switch']";
 function boxOf2(element) {
   const rect = element.getBoundingClientRect();
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
@@ -3076,27 +4619,6 @@ function cardSpot(row, sidebar, size, viewport, beside = null) {
 function keepInside(top, height, viewport) {
   return Math.round(Math.max(EDGE3, Math.min(top, viewport.height - EDGE3 - height)));
 }
-function controlsLeft(row, box = boxOf2(row)) {
-  const view = row.ownerDocument.defaultView;
-  const threshold = box.left + box.width * RIGHT_SHARE;
-  let left = Number.POSITIVE_INFINITY;
-  for (const element of row.querySelectorAll("*")) {
-    const isSvg = element.namespaceURI === "http://www.w3.org/2000/svg";
-    if (isSvg && element.tagName.toLowerCase() !== "svg") continue;
-    const control = element.matches(CONTROL);
-    const leaf = element.childElementCount === 0;
-    const text = leaf ? element.textContent?.trim() ?? "" : "";
-    if (!control && !isSvg && !(leaf && (element.tagName === "IMG" || text && Array.from(text).length <= SHORT_TEXT))) continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    if (rect.left < threshold || rect.width > box.width / 2) continue;
-    if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
-    if (view?.getComputedStyle(element).visibility === "hidden") continue;
-    left = Math.min(left, rect.left);
-  }
-  return Number.isFinite(left) ? left : null;
-}
-var SHORT_TEXT = 8;
 var ICON_MIN = 8;
 var ICON_MAX = 36;
 var GUTTER_MAX = 40;
@@ -3143,12 +4665,12 @@ function newsBadgeSpot(row, sidebar) {
   if (area && area.height > 0 && (middle < area.top || middle > area.bottom)) return null;
   const shown = inSight(row, sidebar);
   if (!shown || middle < shown.top || middle > shown.bottom) return null;
-  const icon2 = leadingIcon(row, box);
-  const iconLeft = icon2?.left ?? box.left + 12;
+  const icon = leadingIcon(row, box);
+  const iconLeft = icon?.left ?? box.left + 12;
   const from = Math.max(area && area.width > 0 ? area.left : Number.NEGATIVE_INFINITY, iconLeft - GUTTER_MAX);
   const to = iconLeft - GUTTER_PAD;
   if (to - from >= GUTTER_MIN) return { x: Math.round((from + to) / 2), y: Math.round(middle) };
-  if (icon2) return { x: Math.round(icon2.right - 3), y: Math.round(icon2.top + 2) };
+  if (icon) return { x: Math.round(icon.right - 3), y: Math.round(icon.top + 2) };
   return { x: Math.round(box.left + 12), y: Math.round(middle) };
 }
 var ROW_CONTROLS = "button, a[href], [role='button'], [role='link'], [role='menuitem'], [role='checkbox'], [role='switch']";
@@ -3279,1063 +4801,6 @@ function summarySpot(sidebar, size, viewport, content, avoid = []) {
   const box = { ...spot, right: spot.left + size.width, bottom: spot.top + size.height, width: size.width, height: size.height };
   return { ...spot, over: content.scrolling.some((list) => overlap(list, box)) };
 }
-function badgeSpot(row, sidebar) {
-  const full = boxOf2(row);
-  if (full.width <= 0 || full.height <= 0) return null;
-  const height = Math.min(full.height, LINE_MAX);
-  const box = { ...full, height, bottom: full.top + height };
-  const y = box.top + height / 2;
-  if (sidebar) {
-    const area = boxOf2(sidebar);
-    if (area.height > 0 && (y < area.top || y > area.bottom)) return null;
-  }
-  const controls = controlsLeft(row, box);
-  const x = controls === null ? box.right - BADGE_INSET : controls - BADGE_GAP;
-  return { x: Math.round(x), y: Math.round(y) };
-}
-
-// src/ui/hover/styles.ts
-var HOVER_CSS = `
-:host {
-  all: initial;
-}
-
-.root {
-  --cxm-bg-solid: #ffffff;
-  --cxm-fg: #1f2328;
-  --cxm-muted: #626a75;
-  --cxm-faint: #646b75;
-  --cxm-border: rgba(15, 23, 42, 0.12);
-  --cxm-hover: rgba(15, 23, 42, 0.055);
-  --cxm-accent: #2563eb;
-  --cxm-accent-text: #1d4ed8;
-  --cxm-accent-soft: rgba(37, 99, 235, 0.1);
-  /* Text on an accent background. */
-  --cxm-on-accent: #fff;
-  --cxm-amber: #a35a06;
-  --cxm-amber-dot: #f59e0b;
-  --cxm-amber-soft: rgba(245, 158, 11, 0.13);
-  --cxm-ok: #15803d;
-  --cxm-danger: #c42b2b;
-  --cxm-merged: #8250df;
-  --cxm-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.12);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--cxm-fg);
-  text-align: left;
-  -webkit-font-smoothing: antialiased;
-}
-
-.root[data-scheme="dark"] {
-  --cxm-bg-solid: #26272b;
-  --cxm-fg: #e8e8ea;
-  --cxm-muted: #a3a7ae;
-  --cxm-faint: #9ba0a7;
-  --cxm-border: rgba(255, 255, 255, 0.13);
-  --cxm-hover: rgba(255, 255, 255, 0.07);
-  --cxm-accent: #7aa7ff;
-  --cxm-accent-text: #7aa7ff;
-  --cxm-accent-soft: rgba(122, 167, 255, 0.12);
-  --cxm-on-accent: #10141c;
-  --cxm-amber: #f5bd5a;
-  --cxm-amber-dot: #f5a524;
-  --cxm-amber-soft: rgba(245, 165, 36, 0.14);
-  --cxm-ok: #5bd18b;
-  --cxm-danger: #ff7b72;
-  --cxm-merged: #b392f0;
-  --cxm-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.38);
-}
-
-[hidden] {
-  display: none !important;
-}
-
-/* Read by screen readers, not shown. */
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-button {
-  font: inherit;
-  color: inherit;
-}
-
-/* ---------------------------------------------------------------- card */
-
-.card {
-  position: fixed;
-  box-sizing: border-box;
-  width: 320px;
-  max-width: calc(100vw - 16px);
-  max-height: 70vh;
-  padding: 10px 12px 11px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--cxm-border);
-  border-radius: 10px;
-  background: var(--cxm-bg-solid);
-  box-shadow: var(--cxm-shadow);
-  overflow-wrap: anywhere;
-  cursor: default;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-  animation: cxm-hover-in 0.12s ease-out;
-}
-
-@keyframes cxm-hover-in {
-  from {
-    opacity: 0;
-    transform: translateX(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .card {
-    animation: none;
-  }
-}
-
-.title {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.38;
-}
-
-.title-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.chip {
-  display: inline-block;
-  max-width: 100%;
-  box-sizing: border-box;
-  padding: 0 6px;
-  overflow: hidden;
-  border-radius: 9px;
-  background: var(--cxm-hover);
-  color: var(--cxm-muted);
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chip.draft {
-  flex: none;
-  margin-top: 1px;
-  background: var(--cxm-amber-soft);
-  color: var(--cxm-amber);
-  font-weight: 500;
-}
-
-.meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 10px;
-  margin-top: 3px;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-}
-
-.state[data-state="active"] {
-  color: var(--cxm-accent);
-}
-
-.state[data-state="paused"] {
-  color: var(--cxm-amber);
-}
-
-.state[data-state="done"] {
-  color: var(--cxm-ok);
-}
-
-.live {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.when {
-  flex: none;
-  color: var(--cxm-faint);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cxm-faint);
-}
-
-.dot[data-status="running"] {
-  background: var(--cxm-accent);
-}
-
-.dot[data-status="waiting"] {
-  background: var(--cxm-amber-dot);
-}
-
-.dot[data-status="unknown"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--cxm-faint);
-}
-
-.tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-/* The computer a conversation on another computer runs on, and whether it is connected. */
-.host {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  margin-top: 4px;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-}
-
-.host-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dot[data-host="connected"] {
-  background: var(--cxm-ok);
-}
-
-.dot[data-host="connecting"] {
-  background: var(--cxm-amber-dot);
-}
-
-.dot[data-host="auth-error"],
-.dot[data-host="offline"] {
-  background: var(--cxm-danger);
-}
-
-.relations,
-.prompts {
-  display: grid;
-  gap: 2px;
-  margin-top: 8px;
-}
-
-button.rel {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: calc(100% + 12px);
-  min-width: 0;
-  margin: 0 -6px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-button.rel:hover,
-button.child:hover,
-a.ref:hover {
-  background: var(--cxm-hover);
-}
-
-.rel-label {
-  flex: none;
-  color: var(--cxm-muted);
-}
-
-.rel-title {
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.prompt {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  font-size: 12px;
-}
-
-.prompt .label {
-  margin-right: 4px;
-  color: var(--cxm-muted);
-}
-
-.prompt .when {
-  margin-left: 6px;
-}
-
-.section {
-  margin-top: 10px;
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 3px;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.section-title .count {
-  margin-left: auto;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.note {
-  color: var(--cxm-muted);
-  font-size: 12px;
-}
-
-.note.error {
-  color: var(--cxm-danger);
-}
-
-button.more {
-  display: block;
-  margin: 1px 0 2px 20px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--cxm-accent);
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-/* ---------------------------------------------------------------- milestones */
-
-.timeline,
-.tasks {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ms {
-  position: relative;
-  display: flex;
-  gap: 6px;
-  padding-bottom: 3px;
-}
-
-.ms:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  top: 17px;
-  bottom: 0;
-  left: 6.5px;
-  width: 1px;
-  background: var(--cxm-border);
-}
-
-.mark {
-  flex: none;
-  width: 14px;
-  color: var(--cxm-faint);
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-}
-
-.ms[data-state="done"] > .mark {
-  color: var(--cxm-ok);
-}
-
-.ms[data-state="current"] > .mark {
-  color: var(--cxm-accent);
-}
-
-.ms-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.ms-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  line-height: 18px;
-}
-
-.ms-title {
-  flex: 1;
-  min-width: 0;
-}
-
-.ms[data-state="current"] .ms-title {
-  font-weight: 600;
-}
-
-.ms[data-state="planned"] .ms-title {
-  color: var(--cxm-muted);
-}
-
-.tasks {
-  margin: 1px 0 2px;
-}
-
-.task {
-  display: flex;
-  gap: 4px;
-  padding: 1px 0;
-  font-size: 12px;
-  line-height: 17px;
-}
-
-.task > .mark {
-  width: 12px;
-  font-size: 10.5px;
-  line-height: 17px;
-}
-
-.task[data-kind="done"] {
-  color: var(--cxm-muted);
-}
-
-.task[data-kind="done"] > .mark {
-  color: var(--cxm-ok);
-}
-
-.task[data-kind="now"] > .mark,
-.task[data-kind="child"] > .mark {
-  color: var(--cxm-accent);
-}
-
-.task[data-kind="now"] .task-text {
-  font-weight: 500;
-}
-
-.task-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.now-label {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--cxm-accent-soft);
-  color: var(--cxm-accent-text);
-  font-size: 10.5px;
-  line-height: 16px;
-  white-space: nowrap;
-}
-
-button.task-child {
-  display: block;
-  max-width: 100%;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: var(--cxm-accent);
-  font-size: 11.5px;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-button.task-child:hover {
-  text-decoration: underline;
-}
-
-/* ---------------------------------------------------------------- children and links */
-
-button.child {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: calc(100% + 12px);
-  margin: 0 -6px;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-button.child .dot {
-  margin-top: 6px;
-}
-
-.child-body {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-}
-
-.child-title {
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.child-meta {
-  overflow: hidden;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-a.ref {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0 -6px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  color: inherit;
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.ref-number {
-  flex: none;
-  color: var(--cxm-accent);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.ref-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ref-state {
-  flex: none;
-  color: var(--cxm-muted);
-  font-size: 11px;
-}
-
-.ref-state[data-state="open"] {
-  color: var(--cxm-ok);
-}
-
-.ref-state[data-state="merged"] {
-  color: var(--cxm-merged);
-}
-
-.ref-state[data-state="closed"] {
-  color: var(--cxm-danger);
-}
-
-.more-text {
-  color: var(--cxm-faint);
-  font-size: 11.5px;
-}
-
-/* ---------------------------------------------------------------- news, spin-offs, child conversations */
-
-.section[data-section="news"] {
-  padding: 6px 8px 7px;
-  margin: 0 -4px 8px;
-  border-radius: 8px;
-  background: var(--cxm-amber-soft);
-}
-
-.section[data-section="news"] .section-title {
-  color: var(--cxm-amber);
-}
-
-.news-row + .news-row {
-  margin-top: 6px;
-}
-
-.news-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-}
-
-.news-meta .btn {
-  margin-left: auto;
-}
-
-.btn {
-  box-sizing: border-box;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--cxm-border);
-  border-radius: 6px;
-  background: var(--cxm-bg-solid);
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.btn:hover:not(:disabled) {
-  background: var(--cxm-hover);
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.btn.small {
-  height: 21px;
-  padding: 0 7px;
-  font-size: 11.5px;
-}
-
-.btn.spawn {
-  border-color: transparent;
-  background: var(--cxm-accent);
-  color: var(--cxm-on-accent);
-}
-
-.btn.spawn:hover:not(:disabled) {
-  background: var(--cxm-accent);
-  filter: brightness(1.08);
-}
-
-.btn.spawn.armed {
-  background: var(--cxm-amber-dot);
-  color: #1f2328;
-}
-
-.spinoff {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 3px 0;
-}
-
-.spinoff-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.spinoff-text::before {
-  content: "\u2442 ";
-  color: var(--cxm-faint);
-}
-
-.compose {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--cxm-border);
-}
-
-.compose-input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--cxm-border);
-  border-radius: 6px;
-  background: var(--cxm-bg-solid);
-  color: var(--cxm-fg);
-  font: inherit;
-  outline: none;
-}
-
-.compose-input:focus {
-  border-color: var(--cxm-accent);
-  box-shadow: 0 0 0 2px var(--cxm-accent-soft);
-}
-
-.compose-buttons {
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.compose-field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.compose-field .compose-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.attach {
-  flex: none;
-  box-sizing: border-box;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--cxm-border);
-  border-radius: 6px;
-  background: var(--cxm-bg-solid);
-  font-size: 14px;
-  line-height: 26px;
-  cursor: pointer;
-}
-
-.attach:hover:not(:disabled) {
-  background: var(--cxm-hover);
-}
-
-.attach:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.attachments {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.attachment {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 2px 3px 2px 6px;
-  border-radius: 6px;
-  background: var(--cxm-hover);
-  font-size: 12px;
-}
-
-.attachment-icon {
-  flex: none;
-  font-size: 12px;
-}
-
-.attachment-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment-size {
-  flex: none;
-  color: var(--cxm-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.attachment-remove {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--cxm-muted);
-  font-size: 14px;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-.attachment-remove:hover:not(:disabled) {
-  background: var(--cxm-border);
-  color: var(--cxm-fg);
-}
-
-.attachment-remove:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.compose-notice {
-  margin-top: 5px;
-  color: var(--cxm-amber);
-  font-size: 11.5px;
-}
-
-/* Files dragged over the card: they can be dropped anywhere on it. */
-.card[data-dragging] {
-  outline: 2px dashed var(--cxm-accent);
-  outline-offset: -4px;
-}
-
-.card[data-dragging]::after {
-  content: attr(data-dragging);
-  position: sticky;
-  bottom: -11px;
-  display: block;
-  margin: 8px -12px -11px;
-  padding: 7px 12px;
-  background: var(--cxm-accent);
-  color: var(--cxm-on-accent);
-  font-weight: 500;
-  text-align: center;
-}
-
-.compose-result {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  color: var(--cxm-danger);
-  font-size: 12px;
-}
-
-.compose-result[data-ok] {
-  color: var(--cxm-ok);
-}
-
-.compose-result .btn {
-  margin-left: auto;
-}
-
-.compose-links {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.more.resummarize {
-  color: var(--cxm-muted);
-}
-
-.more:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-/* ---------------------------------------------------------------- row badge */
-
-.badge {
-  position: fixed;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  box-sizing: border-box;
-  height: 18px;
-  padding: 0 6px;
-  border: 1px solid var(--cxm-border);
-  border-radius: 9px;
-  background: var(--cxm-bg-solid);
-  color: var(--cxm-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translate(-100%, -50%);
-}
-
-/* A bare bell beside the row's icon: GitHub news about a PR or issue this conversation started. */
-.news-marker {
-  position: fixed;
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translate(-50%, -50%);
-}
-
-/* "\u{1F514} N" at the top of the sidebar: news whose conversation has no row in sight. */
-.summary {
-  position: fixed;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  box-sizing: border-box;
-  height: 20px;
-  margin: 0;
-  padding: 0 7px 0 5px;
-  border: 1px solid var(--cxm-border);
-  border-radius: 10px;
-  background: var(--cxm-bg-solid);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-  color: var(--cxm-fg);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  cursor: pointer;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
-
-.summary:hover,
-.summary[aria-expanded="true"] {
-  border-color: var(--cxm-amber-dot);
-}
-
-.summary:focus-visible,
-.news-list .btn:focus-visible {
-  outline: 2px solid var(--cxm-accent);
-  outline-offset: 1px;
-}
-
-.summary-bell {
-  font-size: 11px;
-}
-
-/* The list it opens. */
-.news-list {
-  position: fixed;
-  box-sizing: border-box;
-  width: 300px;
-  max-width: calc(100vw - 16px);
-  max-height: min(60vh, 420px);
-  padding: 8px 10px 6px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--cxm-border);
-  border-radius: 10px;
-  background: var(--cxm-bg-solid);
-  box-shadow: var(--cxm-shadow);
-  overflow-wrap: anywhere;
-  cursor: default;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
-
-.news-list .section-title {
-  color: var(--cxm-amber);
-}
-
-.news-items {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.news-item {
-  padding: 6px 0;
-}
-
-.news-item + .news-item {
-  border-top: 1px solid var(--cxm-border);
-}
-
-.news-item-head {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.news-item-head .ref-title {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-}
-
-.news-item-meta {
-  margin-top: 2px;
-  color: var(--cxm-muted);
-  font-size: 11.5px;
-}
-
-.news-item-actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 5px;
-}
-
-.badge .diamond {
-  color: var(--cxm-accent);
-  font-size: 9px;
-}
-
-.badge[data-complete] .diamond {
-  color: var(--cxm-ok);
-}
-`;
-
-// src/ui/hover/upload.ts
-var UPLOAD_PARALLEL = 3;
-function base64(bytes) {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
-  return btoa(binary);
-}
-function bytesOf(blob) {
-  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error ?? new Error("could not read the file"));
-    reader.readAsArrayBuffer(blob);
-  });
-}
-async function uploadFile(invoke, file, name, sent) {
-  const begin = { name, size: file.size, ...file.type ? { type: file.type } : {} };
-  const begun = await invoke("attach.begin", begin);
-  const id = begun?.id;
-  if (typeof id !== "string" || !id) throw new Error("the backend did not take the file");
-  const offsets = [];
-  for (let offset = 0; offset < file.size; offset += ATTACH_CHUNK_BYTES) offsets.push(offset);
-  let next = 0;
-  let failed = false;
-  const worker = async () => {
-    while (!failed && next < offsets.length) {
-      const offset = offsets[next++];
-      try {
-        const piece = file.slice(offset, offset + ATTACH_CHUNK_BYTES);
-        const chunk = { id, offset, data: base64(new Uint8Array(await bytesOf(piece))) };
-        await invoke("attach.chunk", chunk);
-        if (!failed) sent(piece.size);
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, offsets.length) }, worker));
-  return id;
-}
 
 // src/ui/hover/index.ts
 var SHOW_DELAY_MS = 400;
@@ -4344,15 +4809,14 @@ var PREFETCH_DELAY_MS = 100;
 var REBIND_MS = 1500;
 var HOST_ATTRIBUTE2 = "data-codexhost-mainline-hover";
 var CACHE_LIMIT = 100;
-var ERROR_LENGTH = 80;
-var CONFIRM_MS2 = 3e3;
-var PICKER_GRACE_MS = 1e3;
 var PRESS_MS = 5e3;
 var ACTIVATED_MS = 1500;
 var SEEN_WAIT_MS = 1e3;
-var LIST_ID = "cxm-news-list";
+var LIST_ID = "sb-news-list";
 var LIST_WIDTH = 300;
 var LIST_GAP = 6;
+var EDGE4 = 8;
+var MIN_CARD_HEIGHT = 160;
 var WINDOW_BUTTONS = { left: 0, top: 0, right: 84, bottom: 44, width: 84, height: 44 };
 var OVERLAYS = "[data-codexhost-mainline], [data-codexhost-mainline-hover], [data-codexhost-mainline-favorites]";
 var SUPPRESS_ATTRIBUTE = "data-codexhost-mainline-card";
@@ -4361,14 +4825,6 @@ var PREVIEW_CSS = `:root[${SUPPRESS_ATTRIBUTE}] body > [style*="--dsh-hover-prev
   display: none !important;
 }`;
 var quoted = (value) => value.replace(/["\\]/gu, "\\$&");
-var Stopped = class extends Error {
-};
-function pastedName(file, next) {
-  const pasted = /^image\.(png|jpe?g|gif|webp|bmp|tiff?)$/iu.exec(file.name);
-  if (file.name && !pasted) return file.name;
-  const extension = pasted?.[1] ?? (file.type.startsWith("image/") ? file.type.slice(6).replace("jpeg", "jpg") : "bin");
-  return `pasted-${next()}.${extension}`;
-}
 function startHover(adapter, controller) {
   if (!adapter.doc.defaultView || !adapter.sidebar || !adapter.rowAt) return () => void 0;
   const hover = new SidebarHover(adapter, controller);
@@ -4379,15 +4835,6 @@ function isConversationView(value) {
   const view = value;
   return typeof view.threadId === "string" && typeof view.title === "string" && Array.isArray(view.tags) && Array.isArray(view.milestones) && Array.isArray(view.children) && Array.isArray(view.refs) && typeof view.progress === "object" && view.progress !== null;
 }
-function shortError(error, t) {
-  const code = errorCodeOf(error);
-  const message = error instanceof Error ? error.message : String(error);
-  if (code === "NO_THREAD") return t.noThread;
-  if (isErrorCode(code)) return strings(t.locale).error(code, message);
-  const line = errorDetail(message).split("\n")[0]?.trim() ?? "";
-  const chars = Array.from(line);
-  return chars.length > ERROR_LENGTH ? `${chars.slice(0, ERROR_LENGTH - 1).join("")}\u2026` : line || "?";
-}
 var SidebarHover = class {
   #adapter;
   #doc;
@@ -4396,16 +4843,9 @@ var SidebarHover = class {
   #host;
   #root;
   #card;
-  #badge;
-  /** The file picker behind the card's 📎 button; outside the card, which is rebuilt all the time. */
-  #picker;
-  /**
-   * Tells screen readers that a button waits for its confirming click, or that a child is still
-   * opening; outside the card, so rebuilding the card does not take it away mid-sentence.
-   */
-  #live;
+  /** What the card shows and what the user does on it. */
+  #session;
   #cleanup = [];
-  #actions;
   #sidebar = null;
   #unbindSidebar;
   /** The row under the pointer. */
@@ -4425,9 +4865,11 @@ var SidebarHover = class {
   #stale = /* @__PURE__ */ new Map();
   #errors = /* @__PURE__ */ new Map();
   #pending = /* @__PURE__ */ new Map();
-  #expanded = /* @__PURE__ */ new Set();
-  /** What the card shows now, to skip rebuilding it when nothing changed. */
-  #rendered = null;
+  /**
+   * What the card was placed for: its conversation, the row's top, the host preview beside it and
+   * the window's height. While these stay the same, the card stays where it is.
+   */
+  #placed = null;
   /** The host's own preview of the row that the card sits beside, if any (only where hiding it did not work). */
   #beside = null;
   #overBeside = false;
@@ -4438,42 +4880,19 @@ var SidebarHover = class {
   /** Takes PREVIEW_CSS off the page again. */
   #removeStyles;
   #controller;
-  /** Opening a child conversation from the card. */
-  #compose = COMPOSE_IDLE;
-  /** The files listed in #compose, by their id there. */
-  #files = /* @__PURE__ */ new Map();
-  #fileSeq = 0;
-  /** The file picker is open: the window has lost the focus to it, and the card stays. */
-  #picking = false;
-  #pickTimer;
-  /** Bumped when the card closes, which stops an upload under way. */
-  #uploadRun = 0;
-  #dragTimer;
-  #armTimer;
-  /**
-   * A child conversation codexhost had not answered for in time: what was asked, in which card. What
-   * was typed and attached stays until the conversation's view shows the child linked.
-   */
-  #awaiting = null;
-  /** A render put off while the user typed; done once the field loses focus. */
-  #renderLater = false;
-  /** Summaries asked for from the card, by conversation, and when. */
-  #summarizing = /* @__PURE__ */ new Map();
-  /** The conversation whose summary was just refused: no model is set for its agent. Shown until the card closes. */
-  #summaryRefused = null;
-  /** A summary asked for that failed for another reason, and why. Shown until the card closes or the next try. */
-  #summaryFailed = null;
   /** Conversations with unseen GitHub news about PRs and issues they started, and how many. */
   #news = /* @__PURE__ */ new Map();
   /** That news, from the latest snapshot. */
   #alerts = [];
-  /** The bell on each such conversation's row in the sidebar. */
+  /** Conversations being summarized right now, whoever asked, from the latest snapshot. */
+  #summarizingNow = /* @__PURE__ */ new Set();
+  /** The square on each such conversation's row in the sidebar. */
   #markers = /* @__PURE__ */ new Map();
   /** The row pressed last, until its click. */
   #press = null;
   /** The conversation whose news was last marked seen from its row, and when. */
   #activated = null;
-  /** "🔔 N" at the top of the sidebar: news whose conversation has no row in sight here. */
+  /** "■ N" at the top of the sidebar: news whose conversation has no row in sight here. */
   #summary;
   /** The list the summary opens. */
   #list;
@@ -4506,89 +4925,48 @@ var SidebarHover = class {
     const shadow = this.#host.attachShadow({ mode: "open" });
     adoptStyles(shadow, HOVER_CSS);
     this.#card = h("div", { class: "card", attrs: { role: "dialog", hidden: "" } });
-    this.#badge = h("div", { class: "badge", attrs: { "aria-hidden": "true", hidden: "" } });
-    this.#picker = h("input", { class: "picker", attrs: { type: "file", multiple: "", hidden: "", tabindex: "-1", "aria-hidden": "true" } });
-    this.#live = h("div", { class: "sr-only", attrs: { role: "status", "aria-live": "polite" } });
+    this.#session = new CardSession(
+      {
+        doc,
+        invoke: (method, params) => this.#adapter.invoke(method, params),
+        refresh: () => this.#controller.refresh(),
+        mutate: async (params) => {
+          await this.#adapter.invoke("mutate", { ...params, ...this.#onHost(params.threadId) });
+          await this.#controller.refresh();
+        },
+        onHost: (threadId) => this.#onHost(threadId),
+        open: (threadId, hostId) => {
+          try {
+            if (hostId) this.#adapter.openThread(threadId, hostId);
+            else this.#adapter.openThread(threadId);
+          } catch (error) {
+            console.warn("[mainline] could not open the conversation", error);
+          } finally {
+            this.#hide();
+          }
+        },
+        // Let the link open first; the card has done its job.
+        followed: () => {
+          this.#cancelHide();
+          this.#hideTimer = setTimeout(() => this.#hide(), 0);
+        },
+        redraw: (force) => this.#renderCard(false, force),
+        keep: () => this.#cancelHide(),
+        settled: () => {
+          if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
+        }
+      },
+      this.#card
+    );
     this.#summary = h("button", {
       class: "summary",
       attrs: { type: "button", hidden: "", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-controls": LIST_ID },
       on: { click: () => this.#toggleList() }
     });
     this.#list = h("div", { class: "news-list", attrs: { id: LIST_ID, role: "dialog", hidden: "" } });
-    this.#root = h("div", { class: "root" }, this.#card, this.#badge, this.#summary, this.#list, this.#picker, this.#live);
+    this.#root = h("div", { class: "root" }, this.#card, this.#summary, this.#list, this.#session.picker, this.#session.live);
+    applyLook(this.#root, void 0);
     shadow.append(this.#root);
-    this.#actions = {
-      open: (threadId, hostId) => {
-        try {
-          if (hostId) this.#adapter.openThread(threadId, hostId);
-          else this.#adapter.openThread(threadId);
-        } catch (error) {
-          console.warn("[mainline] could not open the conversation", error);
-        } finally {
-          this.#hide();
-        }
-      },
-      expand: (what) => {
-        this.#expanded.add(what);
-        this.#renderCard();
-      },
-      // Let the link open first; the card has done its job.
-      followed: () => {
-        this.#cancelHide();
-        this.#hideTimer = setTimeout(() => this.#hide(), 0);
-      },
-      compose: (open) => {
-        clearTimeout(this.#armTimer);
-        this.#files.clear();
-        this.#setCompose({ ...COMPOSE_IDLE, open });
-        if (open) this.#focusField();
-      },
-      // Typing changes nothing on screen; the text is kept for the next render.
-      type: (text) => {
-        this.#compose = { ...this.#compose, text };
-      },
-      attach: () => {
-        if (this.#compose.busy) return;
-        if (this.#shown && this.#remote(this.#shown.threadId)) {
-          this.#setCompose({ ...this.#compose, open: true, notice: this.#strings().remoteFiles });
-          return;
-        }
-        this.#picking = true;
-        clearTimeout(this.#pickTimer);
-        try {
-          this.#picker.click();
-        } catch {
-          this.#picking = false;
-        }
-      },
-      detach: (fileId) => {
-        if (this.#compose.busy) return;
-        this.#files.delete(fileId);
-        const { notice: _notice, ...rest } = this.#compose;
-        this.#setCompose({ ...rest, files: rest.files.filter((file) => file.id !== fileId) });
-      },
-      spawn: (target, key) => this.#spawn(target, key),
-      summarize: () => {
-        const threadId = this.#shown?.threadId;
-        if (!threadId) return;
-        this.#summaryRefused = null;
-        this.#summaryFailed = null;
-        this.#summarizing.set(threadId, Date.now());
-        this.#renderCard(false, true);
-        void Promise.resolve().then(() => this.#adapter.invoke("summarize", { threadId, ...this.#onHost(threadId) })).catch((error) => {
-          this.#summarizing.delete(threadId);
-          const code = errorCodeOf(error);
-          if (this.#shown?.threadId === threadId) {
-            if (code === "NO_SUMMARIZER") this.#summaryRefused = threadId;
-            else if (isErrorCode(code)) this.#summaryFailed = { threadId, message: shortError(error, this.#strings()) };
-          }
-          this.#renderCard(false, true);
-        });
-      },
-      seen: (refKey) => {
-        void Promise.resolve().then(() => this.#adapter.invoke("refs.seen", { key: refKey })).then(() => this.#controller.refresh()).catch(() => void 0);
-      }
-    };
     this.#listen(this.#card, "pointerenter", () => {
       this.#overCard = true;
       this.#cancelHide();
@@ -4601,11 +4979,8 @@ var SidebarHover = class {
     });
     this.#listen(this.#card, "focusout", () => {
       setTimeout(() => {
-        if (this.#stopped || this.#typing()) return;
-        if (this.#renderLater) {
-          this.#renderLater = false;
-          this.#renderCard();
-        }
+        if (this.#stopped || this.#session.typing()) return;
+        this.#session.flush();
         if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
       }, 0);
     });
@@ -4620,54 +4995,10 @@ var SidebarHover = class {
       if (!path.includes(this.#list) && !path.includes(this.#summary)) this.#closeList(false);
     }, true);
     this.#listen(doc, "visibilitychange", () => {
-      if (doc.visibilityState === "hidden" && !this.#holding()) this.#reset();
+      if (doc.visibilityState === "hidden" && !this.#session.holding()) this.#reset();
     });
     this.#listen(this.#win, "blur", () => {
-      if (!this.#holding()) this.#reset();
-    });
-    this.#listen(this.#picker, "change", () => {
-      this.#picking = false;
-      const files = [...this.#picker.files ?? []];
-      this.#picker.value = "";
-      this.#addFiles(files);
-    });
-    this.#listen(this.#picker, "cancel", () => {
-      this.#picking = false;
-    });
-    this.#listen(this.#win, "focus", () => {
-      if (!this.#picking) return;
-      clearTimeout(this.#pickTimer);
-      this.#pickTimer = setTimeout(() => this.#picking = false, PICKER_GRACE_MS);
-    });
-    this.#listen(this.#card, "paste", (event) => {
-      const files = [...event.clipboardData?.files ?? []];
-      if (!files.length || !this.#compose.open) return;
-      event.preventDefault();
-      this.#addFiles(files);
-    });
-    const dragging = (event) => {
-      const transfer = event.dataTransfer;
-      if (!transfer || !Array.from(transfer.types ?? []).includes("Files") || this.#compose.busy) return;
-      if (this.#shown && this.#remote(this.#shown.threadId)) {
-        event.preventDefault();
-        return;
-      }
-      event.preventDefault();
-      transfer.dropEffect = "copy";
-      this.#cancelHide();
-      this.#card.setAttribute("data-dragging", this.#strings().dropHere);
-      clearTimeout(this.#dragTimer);
-      this.#dragTimer = setTimeout(() => this.#card.removeAttribute("data-dragging"), 250);
-    };
-    this.#listen(this.#card, "dragenter", dragging);
-    this.#listen(this.#card, "dragover", dragging);
-    this.#listen(this.#card, "drop", (event) => {
-      clearTimeout(this.#dragTimer);
-      this.#card.removeAttribute("data-dragging");
-      const files = [...event.dataTransfer?.files ?? []];
-      if (!files.length) return;
-      event.preventDefault();
-      this.#addFiles(files);
+      if (!this.#session.holding()) this.#reset();
     });
     this.#listen(doc, "scroll", (event) => this.#onScroll(event), { capture: true, passive: true });
     this.#listen(this.#win, "resize", () => this.#onScroll(null));
@@ -4678,6 +5009,8 @@ var SidebarHover = class {
     this.#listen(doc, "toggle", () => this.#makeRoom(), true);
     this.#cleanup.push(
       controller.subscribe((version, data) => {
+        applyLook(this.#root, data.settings);
+        this.#summarizingNow = new Set(data.summarizing ?? []);
         this.#onVersion(version);
         this.#onNews(data);
       })
@@ -4692,10 +5025,7 @@ var SidebarHover = class {
   stop() {
     if (this.#stopped) return;
     this.#stopped = true;
-    this.#uploadRun += 1;
-    clearTimeout(this.#pickTimer);
-    clearTimeout(this.#dragTimer);
-    this.#files.clear();
+    this.#session.stop();
     clearTimeout(this.#showTimer);
     this.#cancelHide();
     clearTimeout(this.#prefetchTimer);
@@ -4779,15 +5109,15 @@ var SidebarHover = class {
       return null;
     }
   }
-  /** Whether this conversation's bell is on screen in the sidebar now. */
+  /** Whether this conversation's square is on screen in the sidebar now. */
   #bellInSight(threadId) {
     const marker = this.#markers.get(threadId);
     return Boolean(marker?.isConnected && !marker.hidden);
   }
   /**
-   * Whether the user can see that this conversation has news: its bell in the sidebar, or the news
-   * on top of its hover card. The bell hides while its row is hovered, so the row under the pointer
-   * counts when the bell was in sight as the pointer came onto it.
+   * Whether the user can see that this conversation has news: its square in the sidebar, or the
+   * news band of its hover card. The square hides while its row is hovered, so the row under the
+   * pointer counts when the square was in sight as the pointer came onto it.
    */
   #newsShowing(threadId) {
     if (this.#bellInSight(threadId)) return true;
@@ -4799,9 +5129,9 @@ var SidebarHover = class {
     this.#press = hit && !onRowControl(event.target, hit.element) ? { threadId: hit.threadId, box: boxOf2(hit.element), at: Date.now(), showing: this.#newsShowing(hit.threadId) } : null;
   }
   /**
-   * A click that opens a conversation from its row while its bell or its card's news showed (as it
-   * was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks on
-   * the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
+   * A click that opens a conversation from its row while its square or its card's news showed (as
+   * it was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks
+   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
    */
   #onRowClick(event) {
     const press = this.#press;
@@ -4836,10 +5166,6 @@ var SidebarHover = class {
     const row = this.#shown?.threadId === threadId ? this.#shown : this.#row?.threadId === threadId ? this.#row : null;
     return row?.hostId ? { hostId: row.hostId } : hostParams(this.#adapter, threadId);
   }
-  /** Whether a conversation runs on another computer. */
-  #remote(threadId) {
-    return this.#onHost(threadId).hostId !== void 0;
-  }
   #onOver(event) {
     if (event.pointerType === "touch") return;
     const hit = this.#rowAt(event.target);
@@ -4855,7 +5181,7 @@ var SidebarHover = class {
   #enterRow(found) {
     this.#cancelHide();
     this.#pointerThread = found.threadId;
-    if (this.#shown && this.#holding() && found.threadId !== this.#shown.threadId) {
+    if (this.#shown && this.#session.holding() && found.threadId !== this.#shown.threadId) {
       this.#suppress();
       return;
     }
@@ -4868,7 +5194,6 @@ var SidebarHover = class {
     const hit = { element: found.element, threadId: found.threadId, box: boxOf2(found.element), bell, ...found.hostId ? { hostId: found.hostId } : {} };
     this.#row = hit;
     clearTimeout(this.#prefetchTimer);
-    this.#renderBadge();
     this.#placeMarkers();
     if (!this.#cache.has(hit.threadId)) this.#prefetchTimer = setTimeout(() => this.#load(hit.threadId), PREFETCH_DELAY_MS);
     if (this.#shown) {
@@ -4888,7 +5213,6 @@ var SidebarHover = class {
     clearTimeout(this.#prefetchTimer);
     this.#row = null;
     this.#pointerThread = overOtherSidebarItem ? void 0 : null;
-    this.#badge.hidden = true;
     this.#placeMarkers();
     if (this.#shown && !this.#overCard) this.#scheduleHide();
     this.#suppress();
@@ -4898,176 +5222,8 @@ var SidebarHover = class {
     if (this.#hideTimer !== void 0) return;
     this.#hideTimer = setTimeout(() => {
       this.#hideTimer = void 0;
-      if (!this.#row && !this.#overCard && !this.#overBeside && !this.#holding()) this.#hide();
+      if (!this.#row && !this.#overCard && !this.#overBeside && !this.#session.holding()) this.#hide();
     }, HIDE_DELAY_MS);
-  }
-  /**
-   * The user is in the middle of a new problem: typing it, picking files for it or having added
-   * some, or opening the child conversation. The card stays with its conversation meanwhile.
-   */
-  #holding() {
-    return this.#compose.busy || this.#picking || this.#compose.files.length > 0 || this.#typing();
-  }
-  #focusField() {
-    const field = this.#card.querySelector("input.compose-input");
-    if (field && !field.disabled) {
-      field.focus();
-      field.setSelectionRange(field.value.length, field.value.length);
-    }
-  }
-  /** Adds picked, pasted or dropped files to the new problem, opening its field if need be. */
-  #addFiles(list) {
-    if (!this.#shown || this.#compose.busy || !list.length) return;
-    const t = this.#strings();
-    if (this.#remote(this.#shown.threadId)) {
-      const { result: _result2, ...rest2 } = this.#compose;
-      const opening2 = !rest2.open;
-      this.#setCompose({ ...rest2, open: true, notice: t.remoteFiles });
-      if (opening2) this.#focusField();
-      return;
-    }
-    const files = [...this.#compose.files];
-    let total = files.reduce((sum, file) => sum + file.size, 0);
-    let pasted = files.filter((file) => /^pasted-\d+\./u.test(file.name)).length;
-    let notice;
-    for (const file of list) {
-      if (files.length >= ATTACH_MAX_FILES) {
-        notice = t.tooMany(ATTACH_MAX_FILES);
-        break;
-      }
-      const name = pastedName(file, () => ++pasted);
-      if (file.size > ATTACH_MAX_FILE_BYTES) notice = t.tooLarge(name, formatSize(ATTACH_MAX_FILE_BYTES));
-      else if (total + file.size > ATTACH_MAX_TOTAL_BYTES) notice = t.tooMuch(formatSize(ATTACH_MAX_TOTAL_BYTES));
-      else {
-        const id = `f${++this.#fileSeq}`;
-        this.#files.set(id, file);
-        files.push({ id, name, size: file.size, kind: attachmentKind(name, file.type) });
-        total += file.size;
-      }
-    }
-    const { result: _result, notice: _notice, ...rest } = this.#compose;
-    const opening = !rest.open;
-    this.#setCompose({ ...rest, open: true, files, armed: null, ...notice ? { notice } : {} });
-    if (opening) this.#focusField();
-  }
-  /** Sends the files of the new problem to the backend, keeping the button's percentage current. */
-  async #upload(files, run) {
-    const total = files.reduce((sum, file) => sum + file.size, 0);
-    let sent = 0;
-    let shown = 0;
-    const ids = [];
-    for (const pending of files) {
-      const file = this.#files.get(pending.id);
-      if (!file) throw new Stopped();
-      const id = await uploadFile(this.#adapter.invoke.bind(this.#adapter), file, pending.name, (bytes) => {
-        if (run !== this.#uploadRun) throw new Stopped();
-        sent += bytes;
-        const percent = total ? Math.min(99, Math.floor(sent / total * 100)) : 99;
-        if (percent !== shown) {
-          shown = percent;
-          this.#setCompose({ ...this.#compose, uploading: percent });
-        }
-      });
-      if (run !== this.#uploadRun) throw new Stopped();
-      ids.push(id);
-    }
-    return ids;
-  }
-  #typing() {
-    const active = this.#host.shadowRoot?.activeElement;
-    return active?.tagName === "INPUT" && this.#card.contains(active);
-  }
-  /** Says `text` to screen readers once; the same text again is not repeated. */
-  #say(text) {
-    if (this.#live.textContent !== text) this.#live.textContent = text;
-  }
-  /**
-   * A child codexhost had not answered for in time shows up in its parent's view, linked: the card
-   * says it opened, and what was typed and attached for it goes, as when codexhost answers at once.
-   */
-  #linked(threadId, view) {
-    const awaiting = this.#awaiting;
-    if (!awaiting || awaiting.threadId !== threadId) return;
-    const { target } = awaiting;
-    let text = "";
-    try {
-      text = cleanText(target.text);
-    } catch {
-    }
-    const spinoff = view.spinoffs.find(
-      (item) => item.state === "spawned" && item.childThreadId && ("spinoffId" in target ? item.id === target.spinoffId : item.text === text)
-    );
-    if (!spinoff?.childThreadId) return;
-    this.#awaiting = null;
-    if (this.#shown?.threadId !== threadId || awaiting.run !== this.#uploadRun) return;
-    const childHost = this.#onHost(threadId).hostId;
-    const opened = { ok: true, childThreadId: spinoff.childThreadId, title: target.text, ...childHost ? { hostId: childHost } : {} };
-    if ("spinoffId" in target) {
-      const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-      this.#compose = { ...rest, busy: false, armed: null, result: opened };
-    } else {
-      this.#files.clear();
-      this.#compose = { ...COMPOSE_IDLE, result: opened };
-    }
-  }
-  #setCompose(next) {
-    this.#compose = next;
-    this.#renderCard(false, true);
-  }
-  /** The first click arms the button for a few seconds; a second click opens the child conversation. */
-  #spawn(target, key) {
-    const shown = this.#shown;
-    if (!shown || this.#compose.busy) return;
-    clearTimeout(this.#armTimer);
-    if (this.#compose.armed !== key) {
-      const { result: _previous, ...rest } = this.#compose;
-      this.#setCompose({ ...rest, armed: key });
-      this.#armTimer = setTimeout(() => {
-        if (this.#compose.armed === key && !this.#compose.busy) this.#setCompose({ ...this.#compose, armed: null });
-      }, CONFIRM_MS2);
-      return;
-    }
-    const threadId = shown.threadId;
-    const host = this.#onHost(threadId);
-    const files = "spinoffId" in target || host.hostId ? [] : this.#compose.files;
-    const run = this.#uploadRun;
-    const { notice: _notice, ...composing } = this.#compose;
-    this.#setCompose({ ...composing, busy: true, ...files.length ? { uploading: 0 } : {} });
-    Promise.resolve().then(() => files.length ? this.#upload(files, run) : []).then((attachments) => {
-      if (attachments.length) {
-        const { uploading: _done, ...rest } = this.#compose;
-        this.#setCompose(rest);
-      }
-      const params = "spinoffId" in target ? { threadId, spinoffId: target.spinoffId, ...host } : { threadId, text: target.text, ...attachments.length ? { attachments } : {}, ...host };
-      return this.#adapter.invoke("spawn", params);
-    }).then((result) => {
-      const answer = result;
-      const childThreadId = answer?.childThreadId;
-      if (typeof childThreadId !== "string" || !childThreadId) throw new Error(this.#strings().badResponse);
-      if (this.#shown?.threadId !== threadId || run !== this.#uploadRun) return;
-      this.#awaiting = null;
-      const childHost = typeof answer?.hostId === "string" ? answer.hostId : host.hostId;
-      const opened = { ok: true, childThreadId, title: target.text, ...childHost ? { hostId: childHost } : {} };
-      if ("spinoffId" in target) {
-        const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-        this.#setCompose({ ...rest, busy: false, armed: null, result: opened });
-      } else {
-        this.#files.clear();
-        this.#setCompose({ ...COMPOSE_IDLE, result: opened });
-      }
-    }).catch((error) => {
-      if (error instanceof Stopped || this.#shown?.threadId !== threadId || run !== this.#uploadRun) return;
-      const { result: _previous, uploading: _uploading, ...rest } = this.#compose;
-      if (errorCodeOf(error) === "PENDING") {
-        this.#awaiting = { threadId, target, run };
-        this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, pending: true, message: this.#strings().spawnPending } });
-        return;
-      }
-      this.#setCompose({ ...rest, busy: false, armed: null, result: { ok: false, message: shortError(error, this.#strings()) } });
-    }).finally(() => {
-      void this.#controller.refresh();
-      if (this.#shown && !this.#row && !this.#overCard && !this.#overBeside) this.#scheduleHide();
-    });
   }
   /**
    * Follows the host's own preview that the card sits beside: the pointer crosses it on the way
@@ -5101,7 +5257,7 @@ var SidebarHover = class {
     clearTimeout(this.#hideTimer);
     this.#hideTimer = void 0;
   }
-  /** Keeps the card, the badge and the bells on their rows while the sidebar scrolls; other scrolling is ignored. */
+  /** Keeps the card and the squares on their rows while the sidebar scrolls; other scrolling is ignored. */
   #onScroll(event) {
     const element = this.#shown?.element ?? this.#row?.element ?? (this.#news.size ? this.#sidebar : null);
     if (!element || this.#framePending) return;
@@ -5125,7 +5281,6 @@ var SidebarHover = class {
       if (area.height > 0 && (row.bottom <= area.top || row.top >= area.bottom)) this.#hide();
       else this.#placeCard();
     }
-    if (this.#row) this.#renderBadge();
   }
   /** Hides everything at once, as when the page goes to the background. */
   #reset() {
@@ -5133,7 +5288,6 @@ var SidebarHover = class {
     clearTimeout(this.#prefetchTimer);
     this.#row = null;
     this.#pointerThread = null;
-    this.#badge.hidden = true;
     if (!this.#list.hidden) this.#closeList(false);
     this.#suppress();
   }
@@ -5165,7 +5319,7 @@ var SidebarHover = class {
       request = Promise.reject(error);
     }
     request.then(
-      (result) => this.#settle(threadId, generation, token, isConversationView(result) ? result : new Error(this.#strings().badResponse)),
+      (result) => this.#settle(threadId, generation, token, isConversationView(result) ? result : new Said(this.#strings().badResponse)),
       (error) => this.#settle(threadId, generation, token, error instanceof Error ? error : new Error(String(error)))
     ).catch((error) => console.warn("[mainline] hover card", error));
   }
@@ -5175,9 +5329,9 @@ var SidebarHover = class {
     if (generation !== this.#generation) {
       if (outcome instanceof Error || this.#cache.has(threadId)) return;
       this.#stale.set(threadId, outcome);
-    } else if (outcome instanceof Error) this.#errors.set(threadId, shortError(outcome, this.#strings()));
+    } else if (outcome instanceof Error) this.#errors.set(threadId, describeError(outcome, this.#strings()));
     else {
-      this.#linked(threadId, outcome);
+      this.#session.linked(threadId, outcome);
       this.#cache.delete(threadId);
       this.#cache.set(threadId, outcome);
       if (this.#cache.size > CACHE_LIMIT) {
@@ -5188,7 +5342,6 @@ var SidebarHover = class {
       this.#errors.delete(threadId);
     }
     if (this.#shown?.threadId === threadId) this.#renderCard();
-    if (this.#row?.threadId === threadId) this.#renderBadge();
   }
   // -------------------------------------------------------------------------------------------
   // Drawing
@@ -5213,13 +5366,8 @@ var SidebarHover = class {
     const switching = this.#shown?.threadId !== hit.threadId;
     this.#shown = hit;
     if (switching) {
-      this.#expanded.clear();
-      this.#rendered = null;
-      clearTimeout(this.#armTimer);
-      this.#uploadRun += 1;
-      this.#files.clear();
-      this.#compose = COMPOSE_IDLE;
-      this.#awaiting = null;
+      this.#session.show(hit.threadId);
+      this.#placed = null;
     }
     this.#mount();
     this.#card.hidden = false;
@@ -5233,82 +5381,26 @@ var SidebarHover = class {
     this.#cancelHide();
     this.#overCard = false;
     this.#bridge(null);
-    clearTimeout(this.#armTimer);
-    clearTimeout(this.#dragTimer);
-    this.#card.removeAttribute("data-dragging");
-    this.#uploadRun += 1;
-    this.#files.clear();
-    this.#picking = false;
-    this.#compose = COMPOSE_IDLE;
-    this.#awaiting = null;
-    this.#say("");
-    this.#renderLater = false;
-    this.#summaryRefused = null;
-    this.#summaryFailed = null;
-    if (!this.#shown) {
+    const shown = this.#shown;
+    this.#session.close();
+    this.#placed = null;
+    if (!shown) {
       this.#suppress();
       return;
     }
     this.#shown = null;
-    this.#rendered = null;
     this.#card.hidden = true;
-    this.#card.replaceChildren();
     this.#suppress();
   }
-  /** Rebuilds the card when what it shows changed; `force` also while the user types in it. */
+  /** Draws the card for the conversation it shows; `force` also while the user types in it. */
   #renderCard(fromTop = false, force = false) {
     const shown = this.#shown;
     if (!shown) return;
-    const typing = this.#typing();
-    if (typing && !force) {
-      this.#renderLater = true;
-      this.#placeCard();
-      return;
-    }
     const threadId = shown.threadId;
     const view = this.#viewOf(threadId);
     const error = this.#errors.get(threadId);
-    const content = view ? { kind: "view", view } : error !== void 0 ? { kind: "error", message: error } : { kind: "loading" };
-    const t = this.#strings();
-    const result = this.#compose.result;
-    this.#say(this.#compose.armed !== null && !this.#compose.busy ? t.armed(t.spawnChild) : result && !result.ok && result.pending ? result.message : "");
-    const { text: _typed, ...compose2 } = this.#compose;
-    const asked = this.#summarizing.get(threadId);
-    const summarizing = asked !== void 0 && (view?.summary?.at ?? 0) < asked && Date.now() - asked < 3 * 6e4;
-    if (asked !== void 0 && !summarizing) this.#summarizing.delete(threadId);
-    const refused = this.#summaryRefused === threadId;
-    const failed = this.#summaryFailed?.threadId === threadId ? this.#summaryFailed.message : void 0;
-    const remote = this.#remote(threadId);
-    const key = `${t.locale}|${[...this.#expanded].sort().join(",")}|${JSON.stringify(compose2)}|${summarizing}|${refused}|${failed ?? ""}|${remote}|${JSON.stringify(content)}`;
-    if (this.#rendered?.threadId !== threadId || this.#rendered.key !== key) {
-      const scroll = fromTop ? 0 : this.#card.scrollTop;
-      let nodes;
-      try {
-        nodes = cardNodes(content, {
-          h: this.#h,
-          t,
-          now: Date.now(),
-          expanded: this.#expanded,
-          actions: this.#actions,
-          compose: this.#compose,
-          summarizing,
-          summaryRefused: refused,
-          ...failed ? { summaryFailed: failed } : {},
-          remote
-        });
-      } catch (error2) {
-        nodes = cardNodes(
-          { kind: "error", message: shortError(error2, t) },
-          { h: this.#h, t, now: Date.now(), expanded: this.#expanded, actions: this.#actions, compose: this.#compose }
-        );
-      }
-      this.#card.replaceChildren(...nodes);
-      this.#card.scrollTop = scroll;
-      if (typing) this.#focusField();
-      this.#card.setAttribute("aria-label", view?.title ?? t.loading);
-      this.#card.setAttribute("data-thread", threadId);
-      this.#rendered = { threadId, key };
-    }
+    const content = view ? { kind: "view", view } : error !== void 0 ? { kind: "error", message: error.message, ...error.cause ? { cause: error.cause } : {} } : { kind: "loading" };
+    this.#session.render(threadId, content, { fromTop, force, summarizing: this.#summarizingNow.has(threadId) });
     this.#placeCard();
   }
   /**
@@ -5328,48 +5420,71 @@ var SidebarHover = class {
    */
   #suppress() {
     const shown = this.#shown;
-    const on = !this.#stopped && (shown ? this.#pointerThread === shown.threadId || this.#pointerThread === null && (this.#overCard || !this.#holding()) : this.#showTimer !== void 0 && this.#row !== null && this.#pointerThread === this.#row.threadId);
+    const on = !this.#stopped && (shown ? this.#pointerThread === shown.threadId || this.#pointerThread === null && (this.#overCard || !this.#session.holding()) : this.#showTimer !== void 0 && this.#row !== null && this.#pointerThread === this.#row.threadId);
     if (on !== this.#suppressing) {
       this.#suppressing = on;
       this.#doc.documentElement.toggleAttribute(SUPPRESS_ATTRIBUTE, on);
     }
   }
+  /**
+   * Places the card beside its row, reading the card's size so that it stays inside the window; then
+   * it stays there while its data arrives and while a section opens (and while the pointer is on it
+   * or the user types in it), and only grows down as far as the window lets it, scrolling inside
+   * beyond that. It moves when its row moves or a host preview comes or goes beside it.
+   */
   #placeCard() {
     const shown = this.#shown;
     if (!shown) return;
     if (shown.element.isConnected) shown.box = boxOf2(shown.element);
-    const sidebar = this.#sidebar?.isConnected ? boxOf2(this.#sidebar) : null;
-    const popup = hostPopup(this.#doc, shown.box, sidebar, (element) => element === this.#host || element.hasAttribute("data-codexhost-mainline"));
-    const size = { width: this.#card.offsetWidth || CARD_WIDTH, height: this.#card.offsetHeight || 0 };
     const viewport = { width: this.#win.innerWidth, height: this.#win.innerHeight };
-    if ((this.#overCard || this.#holding()) && this.#card.style.left) {
-      this.#card.style.top = `${keepInside(parseFloat(this.#card.style.top) || 0, size.height, viewport)}px`;
+    if ((this.#overCard || this.#session.holding()) && this.#card.style.left) {
+      this.#fit(viewport);
       return;
     }
+    const sidebar = this.#sidebar?.isConnected ? boxOf2(this.#sidebar) : null;
+    const popup = hostPopup(this.#doc, shown.box, sidebar, (element) => element === this.#host || element.hasAttribute("data-codexhost-mainline"));
     this.#bridge(popup);
-    const spot = cardSpot(shown.box, sidebar, size, viewport, popup ? boxOf2(popup) : null);
+    const beside = popup ? boxOf2(popup) : null;
+    const placing = [shown.threadId, Math.round(shown.box.top), Math.round(shown.box.left), beside ? [beside.left, beside.top, beside.width, beside.height].map(Math.round).join(",") : "", viewport.width, viewport.height].join("|");
+    if (placing === this.#placed && this.#card.style.left) {
+      this.#fit(viewport);
+      return;
+    }
+    this.#card.style.maxHeight = "";
+    const size = { width: this.#card.offsetWidth || CARD_WIDTH, height: this.#card.offsetHeight || 0 };
+    const spot = cardSpot(shown.box, sidebar, size, viewport, beside);
     this.#card.toggleAttribute("data-beside", popup !== null);
     if (popup) this.#card.setAttribute("data-beside", popup.closest("[popover]") ? "popover" : "fixed");
     this.#card.style.left = `${spot.left}px`;
     this.#card.style.top = `${spot.top}px`;
+    this.#placed = placing;
+    this.#fit(viewport);
+  }
+  /** Keeps the card inside the window where it is: as tall as the room below it, scrolling inside when it needs more. */
+  #fit(viewport) {
+    const top = parseFloat(this.#card.style.top) || 0;
+    const room = Math.max(MIN_CARD_HEIGHT, Math.floor(viewport.height - EDGE4 - top));
+    const value = `${room}px`;
+    if (this.#card.style.maxHeight !== value) this.#card.style.maxHeight = value;
+    if (top + Math.min(room, this.#card.offsetHeight || 0) > viewport.height - EDGE4) this.#card.style.top = `${keepInside(top, Math.min(room, this.#card.offsetHeight || 0), viewport)}px`;
   }
   /** Which conversations have unseen GitHub news, from the latest snapshot. */
   #onNews(data) {
     if (this.#stopped || !data) return;
-    const news2 = /* @__PURE__ */ new Map();
+    const news = /* @__PURE__ */ new Map();
     for (const ref of data.alerts ?? []) {
       const threadId = ref.origin?.threadId;
-      if (threadId) news2.set(threadId, (news2.get(threadId) ?? 0) + 1);
+      if (threadId) news.set(threadId, (news.get(threadId) ?? 0) + 1);
     }
-    this.#news = news2;
+    this.#news = news;
     this.#alerts = data.alerts ?? [];
     this.#placeMarkers();
   }
   /**
-   * A bell on the sidebar row of each conversation with unseen GitHub news, so a maintainer's
-   * reply points at the conversation it belongs to; the hovered row shows its card instead. News
-   * whose conversation has no row in sight goes to the summary at the top of the sidebar.
-   * `relayout`: the summary's place is worked out again even if the sidebar did not move.
+   * A 6 px square on the sidebar row of each conversation with unseen GitHub news, so a
+   * maintainer's reply points at the conversation it belongs to; the hovered row shows its card
+   * instead. News whose conversation has no row in sight goes to the summary at the top of the
+   * sidebar. `relayout`: the summary's place is worked out again even if the sidebar did not move.
    */
   #placeMarkers(relayout = false) {
     if (this.#stopped) return;
@@ -5398,8 +5513,6 @@ var SidebarHover = class {
         this.#root.append(marker);
         this.#markers.set(threadId, marker);
       }
-      const label = "\u{1F514}";
-      if (marker.textContent !== label) marker.textContent = label;
       marker.setAttribute("data-count", String(count));
       marker.title = t.news;
       marker.style.left = `${spot.x}px`;
@@ -5410,7 +5523,7 @@ var SidebarHover = class {
     this.#placeSummary(relayout);
   }
   /**
-   * "🔔 N" at the top of the sidebar, N being the news whose conversation has no row in sight here
+   * "■ N" at the top of the sidebar, N being the news whose conversation has no row in sight here
    * (in a collapsed group, scrolled away, or not listed): a button that opens the list of it. It
    * sits where it covers none of the host's text or buttons (see summarySpot).
    */
@@ -5427,10 +5540,10 @@ var SidebarHover = class {
     const t = this.#strings();
     const label = t.summary(count);
     if (this.#summary.getAttribute("data-count") !== String(count) || this.#summary.getAttribute("aria-label") !== label) {
-      this.#summary.replaceChildren(this.#h("span", { class: "summary-bell", text: "\u{1F514}", attrs: { "aria-hidden": "true" } }), this.#h("span", { text: String(count) }));
+      this.#summary.replaceChildren(this.#h("span", { class: "pix", attrs: { "aria-hidden": "true" } }), this.#h("span", { class: "count", text: String(count) }));
       this.#summary.setAttribute("data-count", String(count));
       this.#summary.setAttribute("aria-label", label);
-      this.#summary.title = t.summaryTip(count);
+      this.#summary.title = t.summary(count);
     }
     if (this.#summary.hidden) {
       this.#mount();
@@ -5514,7 +5627,7 @@ var SidebarHover = class {
     const h = this.#h;
     this.#list.setAttribute("aria-label", t.news);
     this.#list.replaceChildren(
-      h("div", { class: "section-title" }, h("span", { text: t.news })),
+      h("div", { class: "section-title" }, h("span", { class: "pix", attrs: { "aria-hidden": "true" } }), h("span", { text: t.news })),
       h("ul", { class: "news-items" }, ...this.#unplaced.map((ref) => this.#listItem(ref, t, now)))
     );
     if (!focused) return;
@@ -5571,31 +5684,6 @@ var SidebarHover = class {
   }
   #seenFromList(ref) {
     void Promise.resolve().then(() => this.#adapter.invoke("refs.seen", { key: ref.key })).then(() => this.#controller.refresh()).catch(() => void 0);
-  }
-  /** "◆ reached/total" beside the hovered row's own buttons, for conversations with milestones. */
-  #renderBadge() {
-    const row = this.#row;
-    const progress = row ? this.#viewOf(row.threadId)?.progress : void 0;
-    if (!row || !progress || !(progress.total > 0) || !row.element.isConnected) {
-      this.#badge.hidden = true;
-      return;
-    }
-    const spot = badgeSpot(row.element, this.#sidebar);
-    if (!spot) {
-      this.#badge.hidden = true;
-      return;
-    }
-    if (this.#badge.hidden) this.#mount();
-    const text = `${progress.done}/${progress.total}`;
-    if (this.#badge.getAttribute("data-progress") !== text) {
-      this.#badge.replaceChildren(this.#h("span", { class: "diamond", text: "\u25C6" }), this.#h("span", { class: "count", text }));
-      this.#badge.setAttribute("data-progress", text);
-    }
-    this.#badge.toggleAttribute("data-complete", progress.done >= progress.total);
-    this.#badge.setAttribute("data-thread", row.threadId);
-    this.#badge.style.left = `${spot.x}px`;
-    this.#badge.style.top = `${spot.y}px`;
-    this.#badge.hidden = false;
   }
 };
 
@@ -5687,9 +5775,9 @@ function webAnchor(doc) {
   const rect = conversation?.getBoundingClientRect();
   const bar = topbar?.getBoundingClientRect();
   const top = bar && bar.height > 0 ? bar.bottom + 8 : rect && rect.height > 0 ? rect.top + 8 : 56;
-  const band = freeBand(topbar);
-  if (rect && rect.width > 0) return { x: rect.left + rect.width / 2, top, band };
-  return { x: view.innerWidth / 2, top, band };
+  const band2 = freeBand(topbar);
+  if (rect && rect.width > 0) return { x: rect.left + rect.width / 2, top, band: band2 };
+  return { x: view.innerWidth / 2, top, band: band2 };
 }
 function openWebThread(doc, threadId, hostId) {
   const row = rowFor(doc, threadId, hostId);

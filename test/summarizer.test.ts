@@ -125,9 +125,10 @@ describe("summarizer", () => {
     expect(env.read).toEqual(expect.arrayContaining(["long:41-60", "long:21-40"]));
     expect(env.read).not.toContain("long:1-20");
     const state = await readState(env.paths);
+    // Of the model's tags, a PR number is never kept, and two at most are.
     expect(state.conversations.t1).toMatchObject({
       title: "修复结算页「窄屏错位」",
-      tags: ["shop-web", "结算页", "PR #42"],
+      tags: ["shop-web", "结算页"],
       summary: { model: "claude-haiku-test", turns: 3 },
     });
     expect(state.conversations.t1!.milestones.map(({ title, state: s }) => [title, s])).toEqual([
@@ -136,6 +137,44 @@ describe("summarizer", () => {
     ]);
     expect(state.conversations.long!.summary?.model).toBe("gpt-6-luna");
     expect(env.changed()).toBe(2);
+  });
+
+  it("offers the model the shared tags of conversations it is sent anyway, and keeps one-off tags to itself", async () => {
+    const index = emptyIndex();
+    for (const [id, harnessId] of [["c1", "claude-code"], ["c2", "claude-code"], ["x1", "codex"], ["x2", "codex"], ["gone", "claude-code"], ["p1", "pi"], ["p2", "pi"]] as const)
+      index.threads[id] = { turns: 3, updatedAt: iso(60), scannedAt: NOW, harnessId };
+    const prepare = (paths: ReturnType<typeof storePaths>) =>
+      updateState(paths, (draft, ctx) => {
+        createConversation(draft, "t1", { title: "修结算页", tags: ["shop-web", "只此一家"] }, ctx);
+        createConversation(draft, "c1", { title: "一", tags: ["shop-web", "修复"] }, ctx);
+        createConversation(draft, "c2", { title: "二", tags: ["shop-web", "PR #42"] }, ctx);
+        createConversation(draft, "x1", { title: "三", tags: ["codex-facet"] }, ctx);
+        createConversation(draft, "x2", { title: "四", tags: ["codex-facet"] }, ctx);
+        createConversation(draft, "gone", { title: "五", tags: ["deleted-facet"] }, ctx);
+        createConversation(draft, "p1", { title: "六", tags: ["pi-facet"] }, ctx);
+        createConversation(draft, "p2", { title: "七", tags: ["pi-facet"] }, ctx);
+        draft.excluded = { gone: NOW };
+      });
+    const env = setup({ index });
+    await prepare(env.paths);
+    await env.summarizer.request("t1");
+    await env.settle();
+    const prompt = env.calls[0]!.request.prompt;
+    // Claude Code conversations go to Claude: only theirs, never a PR number, never this one's own.
+    expect(prompt).toContain('别的对话已经在用的标签（共用的对话从多到少）：["shop-web","修复"]');
+    // Codex's go to Codex, pi's to no model by default, and the deleted mainline to none.
+    for (const other of ["codex-facet", "pi-facet", "deleted-facet", "PR #42"]) expect(prompt).not.toContain(other);
+    // The mainline as it stands, with the tags it shows: its one-off tag is not offered to keep.
+    expect(prompt).toContain('"tags":["shop-web"]');
+    expect(prompt).not.toContain("只此一家");
+    // Once other agents' conversations go to Claude too, their tags may go along.
+    await rm(dir, { recursive: true, force: true });
+    dir = await mkdtemp(path.join(os.tmpdir(), "mainline-summary-"));
+    const others = setup({ index, settings: { summarizeOthers: "claude" } });
+    await prepare(others.paths);
+    await others.summarizer.request("t1");
+    await others.settle();
+    expect(others.calls[0]!.request.prompt).toContain('["shop-web","pi-facet","修复"]');
   });
 
   it("picks up conversations whose turn ended a minute ago and changed since their last summary", async () => {

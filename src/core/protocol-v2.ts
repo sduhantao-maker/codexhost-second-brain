@@ -36,10 +36,10 @@ const zh = {
   spinoff: (text: string, id: string) => `${text}（未处理，编号 ${id}）`,
   children: (line: string) => `子对话：${line}`,
   child: (title: string, status: string) => `「${title}」${status}`,
-  threadStatus: { running: "运行中", waiting: "等你处理", idle: "", unknown: "" } as Record<string, string>,
+  threadStatus: { running: "运行中", waiting: "等你处理", failed: "上一轮失败", idle: "", unknown: "" } as Record<string, string>,
   parent: (title: string) => `来自父对话：「${title}」`,
   rules: (cli: string) => `约定（mainline 即 ${cli}，全部命令见 mainline --help）：`,
-  title: '- 标题要具体：做什么 + 对象（不要写「修 bug」），用 mainline title "…" 精炼；mainline tags "a,b,c" 维护 3–6 个标签（项目、模块、类型、编号）。',
+  title: '- 标题要具体：做什么 + 对象（不要写「修 bug」），用 mainline title "…" 精炼；标签 0–2 个，用别的对话也在用的分面（项目或仓库、工作类型），不用标题里的词、编号、版本号和状态词：mainline tags "a,b"。',
   plan: '- 里程碑是阶段性成果：mainline plan "阶段1|阶段2|…" 规划 2–5 个（没有时先规划），达成当前阶段时 mainline reach。',
   task: '- 支线任务（具体的一步）开始时 mainline doing "…"，完成时 mainline done。',
   ask: '- 新问题若不属于本主线（不是它的步骤、追问或修正）：先别动手，运行 mainline spinoff "一句话" 并提醒用户可以开子对话；用户同意 mainline spawn <编号>，在本对话做 mainline keep <编号>，不管 mainline dismiss <编号>。',
@@ -48,7 +48,7 @@ const zh = {
   model: "- 标题、标签、里程碑和状态由插件在每轮结束后调用模型自动凝练，你不用维护。",
   refs: '- 提交 GitHub PR 或 issue 后 mainline link <链接> "用途"；不清楚来历的编号或事情用 mainline find <线索> 查。',
   fav: '- 用户要收藏回复时：mainline fav last（上一条全文）或 mainline fav "<原文>"（一段）。',
-  start: '- 需要多步完成的工作：运行 mainline new "具体标题" --tags "a,b,c" --plan "阶段1|阶段2|阶段3" 建立主线（有草稿时以草稿为起点）；闲聊或一两句能答完的问题不建。',
+  start: '- 需要多步完成的工作：运行 mainline new "具体标题" --tags "a,b" --plan "阶段1|阶段2|阶段3" 建立主线（有草稿时以草稿为起点；标签 0–2 个，用别的对话也在用的分面，如项目或仓库、工作类型）；闲聊或一两句能答完的问题不建。',
   line: {
     none: "【主线】本对话还没有主线",
     head: (title: string, status: string) => `【主线】「${title}」${status ? `（${status}）` : ""}`,
@@ -76,10 +76,10 @@ const en: typeof zh = {
   spinoff: (text, id) => `${text} (open, id ${id})`,
   children: (line) => `Child conversations: ${line}`,
   child: (title, status) => `"${title}"${status ? ` ${status}` : ""}`,
-  threadStatus: { running: "running", waiting: "needs you", idle: "", unknown: "" },
+  threadStatus: { running: "running", waiting: "needs you", failed: "last turn failed", idle: "", unknown: "" },
   parent: (title) => `Parent conversation: "${title}"`,
   rules: (cli) => `Rules (mainline is ${cli}; all commands: mainline --help):`,
-  title: '- Keep the title specific, action + object (not "fix bug"): mainline title "…"; keep 3–6 tags (project, area, kind, numbers): mainline tags "a,b,c".',
+  title: '- Keep the title specific, action + object (not "fix bug"): mainline title "…". Tags: 0–2 facets other conversations use too (project or repository, kind of work), never words of the title, numbers, versions or state words: mainline tags "a,b".',
   plan: '- Milestones are stage results: plan 2–5 with mainline plan "stage 1|stage 2|…" (first thing when there are none); mainline reach when the current one is reached.',
   task: '- Tasks (concrete steps): mainline doing "…" when you start one, mainline done when it is finished.',
   ask: '- A new problem outside this mainline (not a step, follow-up or correction of it): do not start on it; run mainline spinoff "one line" and suggest a child conversation. If the user agrees: mainline spawn <id>; to do it here: mainline keep <id>; to drop it: mainline dismiss <id>.',
@@ -88,7 +88,7 @@ const en: typeof zh = {
   model: "- A model summarizes the title, tags, milestones and status after each turn; you do not keep them.",
   refs: '- After you open or submit a GitHub PR or issue: mainline link <url> "what it is for". For a number or thing you do not know: mainline find <clue>.',
   fav: '- To save a reply the user asks for: mainline fav last (the whole previous reply) or mainline fav "<exact text>" (a passage).',
-  start: '- A task that needs several steps: mainline new "specific title" --tags "a,b,c" --plan "stage 1|stage 2|stage 3" (start from the draft if there is one). None for small talk or one-line answers.',
+  start: '- A task that needs several steps: mainline new "specific title" --tags "a,b" --plan "stage 1|stage 2|stage 3" (start from the draft if there is one; 0–2 tags, facets other conversations use too, such as the project or repository and the kind of work). None for small talk or one-line answers.',
   line: {
     none: "[Mainline] No mainline yet",
     head: (title, status) => `[Mainline] "${title}"${status ? ` (${status})` : ""}`,
@@ -145,13 +145,14 @@ export function agentContextV2(view: ConversationView, options: ProtocolV2Option
     lines.push(w.none);
     // The draft is where an agent starts a mainline by hand; with summaries the model does that.
     if (!options.summaries) {
-      if (view.title && !view.title.startsWith("#")) lines.push(w.draft(view.title, view.tags));
+      if (view.title && !view.title.startsWith("#")) lines.push(w.draft(view.title, view.shownTags ?? []));
       if (view.firstPrompt) lines.push(w.firstPrompt(view.firstPrompt));
     }
     if (view.parent) lines.push(w.parent(view.parent.title));
     return [...lines, ...ruleLines(view, options, w)].join("\n");
   }
-  lines.push(w.head(view.title, view.tags, w.status[view.status] ?? ""));
+  // Only the tags worth showing: a one-off tag, or one the title says already, tells the agent nothing.
+  lines.push(w.head(view.title, view.shownTags ?? [], w.status[view.status] ?? ""));
   lines.push(view.milestones.length ? w.milestones(view.progress.done, view.progress.total, milestoneLine(view, w)) : w.noMilestones);
   if (view.current) {
     const tasks = view.current.tasks.slice(-TASKS_SHOWN).map((task) => {

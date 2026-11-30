@@ -107,8 +107,10 @@ export class GitHubWatcher {
 
   /**
    * Lists notifications since the last poll and rings for news on indexed PRs and issues: a
-   * review, a merge or a new comment by a person. GitHub notifies about any activity, a bot
-   * editing its own comment or CI too, so what happened is looked up before anything rings.
+   * merge, a close or a reopening by anyone but the user, or a review or a new comment by a person
+   * (`newsAfter`). GitHub notifies about any activity, a bot editing its own comment or CI too, so
+   * what happened is looked up before anything rings: one request for each notified PR or issue,
+   * which brings its state too, written in the same step as the news.
    */
   async poll(): Promise<number> {
     const lastPollAt = await this.lastPollAt();
@@ -174,6 +176,7 @@ export class GitHubWatcher {
           continue;
         }
         if (news.facts.title) ref.title = news.facts.title.slice(0, 200);
+        // With the news, never after it: "closed" news never sits on an item still shown as open.
         if (news.facts.state) {
           ref.state = news.facts.state;
           ref.checkedAt = now;
@@ -196,7 +199,7 @@ export class GitHubWatcher {
       this.log.error("save when GitHub was asked", error);
     }
     if (alerts) this.log.info(`GitHub news on indexed PRs and issues: ${alerts}`);
-    if (quiet.length) this.log.info(`GitHub activity with no review, merge or comment by a person, no bell: ${quiet.join(", ")}`);
+    if (quiet.length) this.log.info(`GitHub activity with no merge, close, reopening, review or comment by someone else, no bell: ${quiet.join(", ")}`);
     if (unknown.length) {
       this.log.info(`GitHub activity that could not be looked up, rung anyway: ${unknown.join(", ")}`);
       // Their state may still have changed: try the plain lookup.

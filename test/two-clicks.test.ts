@@ -2,9 +2,11 @@
 /**
  * What cannot be undone takes two clicks, on the overview and in the capsule: dismissing a
  * spin-off, deleting a task, a milestone (with tasks or without), a mainline or a saved passage,
- * and clearing attachments. The first click only arms the button and says so to screen readers; the
- * second, within three seconds, acts. What can be undone takes one: a status (finishing included),
- * reaching a milestone, handling a spin-off here, a summary, marking PR news seen.
+ * and clearing attachments (the capsule, which shows the hover card's content, edits no mainline:
+ * of these it has only dismissing a spin-off, and opening a child conversation). The first click
+ * only arms the button and says so to screen readers; the second, within three seconds, acts. What
+ * can be undone takes one: a status (finishing included), reaching a milestone, handling a
+ * spin-off here, a summary, marking PR news seen.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../src/core/model.js";
@@ -234,18 +236,16 @@ describe("the overview acts on one click for what can be undone", () => {
 
 function capsule() {
   const mutate = vi.fn<(params: MutateV2Params) => Promise<void>>(async () => undefined);
-  const spawn = vi.fn<(spinoffId: string) => Promise<void>>(async () => undefined);
   const calls: Array<[string, unknown]> = [];
   const instance = new Capsule({
     doc: document,
     locale: "zh-CN",
     surface: "web",
     mutate,
-    spawn,
     openThread: () => undefined,
     call: async (method, params) => {
       calls.push([method, params]);
-      return [];
+      return method === "spawn" ? { childThreadId: "kid-1" } : { ok: true };
     },
     anchor: () => ({ x: 400, top: 60 }),
   });
@@ -259,11 +259,9 @@ function capsule() {
   pill.dispatchEvent(new Pointer("pointerdown", { bubbles: true, composed: true, button: 0 }));
   pill.dispatchEvent(new Pointer("pointerup", { bubbles: true, composed: true, button: 0 }));
   const live = () => root.querySelector('.sr-only[role="status"]')!.textContent;
-  return { root, mutate, spawn, calls, live, redraw: show };
+  const spawned = () => calls.filter(([method]) => method === "spawn").map(([, params]) => params);
+  return { root, mutate, calls, spawned, live, redraw: show };
 }
-
-/** A task row of the current milestone, by its text. */
-const taskRow = (root: ShadowRoot, text: string) => [...root.querySelectorAll<HTMLElement>('.milestone[data-state="current"] .row.task')].find((row) => row.textContent?.includes(text))!;
 
 describe("the capsule asks for a second click before what cannot be undone", () => {
   const cases: Array<{ what: string; button: (root: ShadowRoot) => HTMLButtonElement; label: string; done: (spy: ReturnType<typeof capsule>) => void }> = [
@@ -274,30 +272,18 @@ describe("the capsule asks for a second click before what cannot be undone", () 
       done: ({ mutate }) => expect(mutate).toHaveBeenCalledWith({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" }),
     },
     {
-      what: "deleting a milestone",
-      button: (root) => named(root.querySelector('.milestone[data-state="planned"] .milestone-row')!, "删除"),
-      label: "删除",
-      done: ({ mutate }) => expect(mutate).toHaveBeenCalledWith({ op: "milestoneRemove", threadId: T.main, milestoneId: "m4" }),
-    },
-    {
-      what: "deleting a task",
-      button: (root) => named(taskRow(root, "回复 review 意见"), "删除"),
-      label: "删除",
-      done: ({ mutate }) => expect(mutate).toHaveBeenCalledWith({ op: "taskRemove", threadId: T.main, taskId: "t4" }),
-    },
-    {
       what: "opening a child conversation (as before)",
       button: (root) => named(root.querySelector(".spinoff")!, "开子对话"),
       label: "开子对话",
-      done: ({ spawn }) => expect(spawn).toHaveBeenCalledWith("s2"),
+      done: ({ spawned }) => expect(spawned()).toEqual([{ threadId: T.main, spinoffId: "s2" }]),
     },
   ];
   for (const { what, button, label, done } of cases)
-    it(what, () => {
+    it(what, async () => {
       const spy = capsule();
       button(spy.root).click();
       expect(spy.mutate).not.toHaveBeenCalled();
-      expect(spy.spawn).not.toHaveBeenCalled();
+      expect(spy.spawned()).toEqual([]);
       expect(spy.live()).toBe(`${label}：3 秒内再点一次确认`);
       // A redraw of the card in between keeps the button armed.
       spy.redraw();
@@ -305,38 +291,36 @@ describe("the capsule asks for a second click before what cannot be undone", () 
       expect(armed.map((item) => item.textContent)).toEqual(["再点一次确认"]);
       vi.advanceTimersByTime(2500);
       armed[0]!.click();
+      await vi.advanceTimersByTimeAsync(0);
       done(spy);
       expect(spy.live()).toBe("");
     });
 
   it("lets a button calm down after three seconds, and a click then only arms it again", () => {
     const spy = capsule();
-    const remove = () => named(taskRow(spy.root, "回复 review 意见"), "删除");
-    remove().click();
-    expect(remove).toThrow();
+    const dismiss = () => named(spy.root.querySelector(".spinoff")!, "忽略");
+    dismiss().click();
+    expect(dismiss).toThrow();
     vi.advanceTimersByTime(3100);
     expect(spy.root.querySelector("[data-confirm]")).toBeNull();
-    expect(remove().getAttribute("aria-label")).toBe("删除");
+    expect(dismiss().textContent).toBe("忽略");
     expect(spy.live()).toBe("");
-    remove().click();
+    dismiss().click();
     expect(spy.mutate).not.toHaveBeenCalled();
   });
 });
 
 describe("the capsule acts on one click for what can be undone", () => {
-  it("finishes, pauses, reaches a milestone, handles a spin-off here and marks PR news seen", () => {
+  it("handles a spin-off here, summarizes again and marks PR news seen", async () => {
     const spy = capsule();
-    named(spy.root, "完成主线").click();
-    expect(spy.mutate).toHaveBeenLastCalledWith({ op: "status", threadId: T.main, status: "done" });
-    named(spy.root, "暂停").click();
-    expect(spy.mutate).toHaveBeenLastCalledWith({ op: "status", threadId: T.main, status: "paused" });
-    named(spy.root, "达成本阶段").click();
-    expect(spy.mutate).toHaveBeenLastCalledWith({ op: "milestoneReach", threadId: T.main, milestoneId: "m3" });
     named(spy.root.querySelector(".spinoff")!, "本对话处理").click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(spy.mutate).toHaveBeenLastCalledWith({ op: "spinoffKeep", threadId: T.main, spinoffId: "s2" });
-    named(taskRow(spy.root, "回复 review 意见"), "完成").click();
-    expect(spy.mutate).toHaveBeenLastCalledWith({ op: "taskDone", threadId: T.main, taskId: "t4" });
-    spy.root.querySelector<HTMLAnchorElement>(".row.news a.ref-link")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    named(spy.root, "↻ 凝练").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spy.calls).toContainEqual(["summarize", { threadId: T.main }]);
+    spy.root.querySelector<HTMLButtonElement>('.news-row[data-ref="acme/widgets#42"] button.seen')!.click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(spy.calls).toContainEqual(["refs.seen", { key: ref42.key }]);
     expect(spy.root.querySelector("[data-confirm]")).toBeNull();
     expect(spy.live()).toBe("");

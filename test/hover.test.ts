@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationView, MilestoneView } from "../src/core/conversation-view.js";
 import type { RefView } from "../src/core/refs.js";
 import type { ControllerHandle, LiveData, SurfaceAdapter } from "../src/ui/controller.js";
+import { cardState } from "../src/ui/hover/card.js";
+import { CARD_CSS } from "../src/ui/hover/styles.js";
 import { HIDE_DELAY_MS, HOST_ATTRIBUTE, PREFETCH_DELAY_MS, PREVIEW_CSS, REBIND_MS, SHOW_DELAY_MS, startHover, SUPPRESS_ATTRIBUTE } from "../src/ui/hover/index.js";
-import { badgeSpot, cardSpot, hostContent, inSight, newsBadgeSpot, summarySpot, type Box } from "../src/ui/hover/layout.js";
+import { cardSpot, hostContent, inSight, newsBadgeSpot, summarySpot, type Box } from "../src/ui/hover/layout.js";
 import { NOW, T, ref42, sampleSnapshot, sampleView } from "./fixtures/v2.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -83,7 +85,12 @@ function setup() {
   const spawned: unknown[] = [];
   const uploads: Array<{ name: string; size: number; type?: string }> = [];
   const chunks: Array<{ id: string; offset: number; data: string }> = [];
+  const mutated: unknown[] = [];
   const invoke = vi.fn(async (method: string, params?: unknown) => {
+    if (method === "mutate") {
+      mutated.push(params);
+      return { ok: true };
+    }
     if (method === "spawn") {
       spawned.push(params);
       return { childThreadId: "kid-1" };
@@ -141,7 +148,7 @@ function setup() {
   };
   const calls = (threadId: string) => invoke.mock.calls.filter(([, params]) => (params as { threadId?: string }).threadId === threadId).length;
   const titleOf = (threadId: string) => rows[threadId]!.querySelector(".title")!;
-  return { sidebar, rows, section, content, views, failing, invoke, openThread, listeners, stop, publish, calls, titleOf, spawned, uploads, chunks, refresh };
+  return { sidebar, rows, section, content, views, failing, invoke, openThread, listeners, stop, publish, calls, titleOf, spawned, uploads, chunks, refresh, mutated };
 }
 
 /** An event carrying files, as a paste or a drop from the system brings them. */
@@ -186,8 +193,11 @@ function move(from: Element | null, to: Element | null, pointerType = "mouse") {
 
 const host = () => document.querySelector<HTMLElement>(`[${HOST_ATTRIBUTE}]`);
 const card = () => host()?.shadowRoot?.querySelector<HTMLElement>(".card") ?? null;
-const badge = () => host()?.shadowRoot?.querySelector<HTMLElement>(".badge") ?? null;
 const cardShown = () => Boolean(card() && !card()!.hidden);
+/** Opens a section of the card's disclosure row (milestones, children, PRs and issues). */
+const disclose = (section: "milestones" | "children" | "refs") => card()!.querySelector<HTMLButtonElement>(`button[data-disclose="${section}"]`)!.click();
+/** The glance's rows: label and text. */
+const glance = (root: ParentNode | null) => [...(root?.querySelectorAll(".glance dd") ?? [])].map((dd) => [dd.getAttribute("data-role"), dd.previousElementSibling?.textContent ?? "", dd.textContent ?? ""]);
 const text = (root: ParentNode | null | undefined, selector: string) => root?.querySelector(selector)?.textContent ?? "";
 const texts = (root: ParentNode | null | undefined, selector: string) => [...(root?.querySelectorAll(selector) ?? [])].map((node) => node.textContent ?? "");
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -235,67 +245,149 @@ describe("sidebar hover card", () => {
     expect(env.invoke).not.toHaveBeenCalled();
   });
 
-  it("shows the mainline: title, tags, state, milestones, the current milestone's tasks, children and PRs", async () => {
+  it("shows a glance: title, one state, progress and age; now, next, last and asked; at most two shared tags; the rest one click away", async () => {
+    env.views[T.main] = { ...env.views[T.main]!, shownTags: ["shop-web", "bugfix", "checkout"] };
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
     const root = card()!;
     expect(text(root, ".title-text")).toBe("修复结算页在窄屏下错位");
-    expect(root.querySelector(".chip.draft")).toBeNull();
-    expect(texts(root, ".tags .chip")).toEqual(["shop-web", "结算页", "bugfix", "PR #42"]);
-    expect(text(root, ".meta .state")).toBe("进行中");
-    expect(text(root, ".meta .live")).toBe("运行中");
-    expect(root.querySelector(".meta .live .dot")!.getAttribute("data-status")).toBe("running");
+    expect(root.querySelector(".meta .draft")).toBeNull();
+    // One state, merged from the mainline's and the thread's: the thread runs, so "running", with the dot matrix.
+    const state = root.querySelector(".meta .state")!;
+    expect([state.getAttribute("data-state"), text(state, ".word")]).toEqual(["running", "运行中"]);
+    expect(state.querySelectorAll(".dots i")).toHaveLength(9);
+    expect(text(root, ".meta .progress")).toBe("2/4");
+    expect(root.querySelector<HTMLElement>(".meta .progress")!.title).toBe("4 个里程碑已达成 2 个");
+    expect(text(root, ".meta .when")).toBe("10 分钟前");
+    expect(root.querySelector<HTMLElement>(".rail > b")!.style.width).toBe("50%");
 
-    // Timeline: ✓ reached with their time, ● current, ○ planned.
-    expect(text(root, '[data-section="milestones"] .count')).toBe("2/4");
-    const milestones = [...root.querySelectorAll(".ms")].map((item) => [
-      item.getAttribute("data-state"),
-      text(item, ".mark"),
-      text(item, ".ms-title"),
-      text(item, ".ms-head > .when"),
+    // The glance: the current milestone with the task in progress, the next one, the last one reached, the latest request.
+    expect(glance(root)).toEqual([
+      ["now", "现在", "维护者审查回复 review 意见"],
+      ["next", "接着", "合并后验证"],
+      ["last", "刚才", "提交 PR #423h"],
+      ["asked", "请求", "维护者回复了 #42，帮我看看"],
     ]);
+    expect(text(root, '[data-role="now"] .now-title')).toBe("维护者审查");
+    expect(text(root, '[data-role="now"] .now-task')).toBe("回复 review 意见");
+    // No parent, no link.
+    expect(root.querySelector('[data-role="parent"], [data-role="related"]')).toBeNull();
+
+    // Two tags at most, the shared ones the backend chose: never the full list.
+    expect(texts(root, ".foot .tag")).toEqual(["#shop-web", "#bugfix"]);
+
+    // The disclosure row: milestones with the progress, children and PRs with their counts; nothing open yet.
+    expect([...root.querySelectorAll("button.disclose")].map((button) => [button.getAttribute("data-disclose"), text(button, ".label"), text(button, ".count"), button.getAttribute("aria-expanded")])).toEqual([
+      ["milestones", "里程碑", "2/4", "false"],
+      ["children", "子对话", "1", "false"],
+      ["refs", "PR/Issue", "1", "false"],
+    ]);
+    expect(root.querySelector(".section")).toBeNull();
+
+    // Milestones: ✓ reached (the time only on hover), ● current, ○ planned.
+    disclose("milestones");
+    expect(card()!.querySelector('button[data-disclose="milestones"]')!.getAttribute("aria-expanded")).toBe("true");
+    const milestones = [...card()!.querySelectorAll(".ms")].map((item) => [item.getAttribute("data-state"), text(item, ".mark"), text(item, ".ms-title")]);
     expect(milestones).toEqual([
-      ["done", "✓", "定位原因：窄屏断点漏了结算页", "5 小时前"],
-      ["done", "✓", "提交 PR #42", "3 小时前"],
-      ["current", "●", "维护者审查", ""],
-      ["planned", "○", "合并后验证", ""],
+      ["done", "✓", "定位原因：窄屏断点漏了结算页"],
+      ["done", "✓", "提交 PR #42"],
+      ["current", "●", "维护者审查"],
+      ["planned", "○", "合并后验证"],
     ]);
-
+    expect(card()!.querySelector<HTMLElement>('.ms[data-state="done"]')!.title).toMatch(/^达成于 /u);
+    expect(card()!.querySelector(".ms .when")).toBeNull();
     // Under the current milestone: the task in progress, and the one a child conversation carries.
-    const tasks = [...root.querySelectorAll('.ms[data-state="current"] .task')].map((item) => [
-      item.getAttribute("data-kind"),
-      text(item, ".mark"),
-      text(item, ".task-text"),
-    ]);
+    const tasks = [...card()!.querySelectorAll('.ms[data-state="current"] .task')].map((item) => [item.getAttribute("data-kind"), text(item, ".mark"), text(item, ".task-text")]);
     expect(tasks).toEqual([
       ["now", "▸", "回复 review 意见"],
       ["child", "↳", "修手机端菜单图标重叠"],
     ]);
-    expect(text(root, '.task[data-kind="now"] .now-label')).toBe("正在做");
-    expect(text(root, ".task-child")).toBe("子对话「修复手机端菜单图标和标题重叠」");
+    expect(text(card(), '.task[data-kind="now"] .now-label')).toBe("正在做");
+    expect(text(card(), ".task-child")).toBe("子对话「修复手机端菜单图标和标题重叠」");
     // Reached milestones keep their tasks to themselves.
-    expect(root.querySelectorAll('.ms[data-state="done"] .task')).toHaveLength(0);
+    expect(card()!.querySelectorAll('.ms[data-state="done"] .task')).toHaveLength(0);
 
-    // Child conversations: title, live state, the milestone each is at.
-    const children = root.querySelectorAll('[data-section="children"] button.child');
+    // Child conversations, in place of the milestones (one section at a time): title, state, the milestone each is at.
+    disclose("children");
+    expect(card()!.querySelector('[data-section="milestones"]')).toBeNull();
+    expect(card()!.querySelector('[data-section="children"]')!.getAttribute("aria-label")).toBe("子对话（1）");
+    const children = card()!.querySelectorAll('[data-section="children"] button.child');
     expect(children).toHaveLength(1);
-    expect(text(root, '[data-section="children"] .section-title')).toBe("子对话（1）");
     expect(children[0]!.getAttribute("data-thread")).toBe(T.child);
     expect(text(children[0], ".child-title")).toBe("修复手机端菜单图标和标题重叠");
     expect(text(children[0], ".child-meta")).toBe("定位样式来源 · 0/1");
-    expect(children[0]!.querySelector(".dot")!.getAttribute("data-status")).toBe("waiting");
+    expect(children[0]!.querySelector(".g")!.getAttribute("data-status")).toBe("waiting");
 
-    // PRs and issues: number, title, state; a plain link out.
-    const ref = root.querySelector<HTMLAnchorElement>('[data-section="refs"] a.ref')!;
+    // PRs and issues: number, title, state; a plain link out (the news under it has a line of its own, see below).
+    disclose("refs");
+    const ref = card()!.querySelector<HTMLAnchorElement>('[data-section="refs"] .ref a.ref-link')!;
     expect(text(ref, ".ref-number")).toBe("PR #42");
     expect(text(ref, ".ref-title")).toBe("fix(checkout): 窄屏下结算按钮不再压住表单");
     expect(text(ref, ".ref-state")).toBe("进行中");
     expect(ref.getAttribute("href")).toBe("https://github.com/acme/widgets/pull/42");
     expect(ref.getAttribute("rel")).toBe("noopener noreferrer");
+    // The open section closes again.
+    disclose("refs");
+    expect(card()!.querySelector(".section")).toBeNull();
+  });
 
-    // "Doing" is recorded, so the latest request stays out; no parent either.
-    expect(root.querySelector(".prompts")).toBeNull();
-    expect(root.querySelector(".relations")).toBeNull();
+  it("merges the thread's run state and the mainline's status into the one that matters most", () => {
+    const view = env.views[T.main]!;
+    const as = (threadStatus: ConversationView["threadStatus"], status: ConversationView["status"], summarizing = false, draft = false) => cardState({ ...view, threadStatus, status, draft }, summarizing);
+    // A failed last turn comes first, before everything else.
+    expect(as("failed", "done", true)).toBe("failed");
+    expect(as("failed", "active", false, true)).toBe("failed");
+    expect(as("waiting", "done", true)).toBe("waiting");
+    expect(as("running", "paused", true)).toBe("running");
+    expect(as("idle", "done", true)).toBe("summarizing");
+    expect(as("idle", "done")).toBe("done");
+    expect(as("unknown", "paused")).toBe("paused");
+    expect(as("idle", "active")).toBe("idle");
+    // A draft has no mainline status of its own.
+    expect(as("idle", "done", false, true)).toBe("idle");
+  });
+
+  it("says 凝练中 while the backend summarizes the conversation itself (after a reply, the backfill)", async () => {
+    env.views[T.main] = { ...env.views[T.main]!, threadStatus: "idle" };
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    expect(card()!.querySelector(".meta .state")!.getAttribute("data-state")).toBe("idle");
+    env.publish("summarizing-1", { summarizing: [T.main] });
+    await wait(0);
+    expect(card()!.querySelector(".meta .state")!.getAttribute("data-state")).toBe("summarizing");
+    expect(text(card(), ".meta .state .word")).toBe("凝练中");
+    // Asking again while it runs would do nothing: the button says so and waits.
+    const button = card()!.querySelector<HTMLButtonElement>(".resummarize")!;
+    expect([button.textContent, button.disabled]).toEqual(["凝练中…", true]);
+    env.publish("summarized-2", { summarizing: [] });
+    await wait(0);
+    expect(card()!.querySelector(".meta .state")!.getAttribute("data-state")).toBe("idle");
+  });
+
+  it.each([
+    ["zh-CN", "✗失败", "上一轮失败"],
+    ["en", "✗Failed", "Last turn failed"],
+  ] as const)("says a failed last turn first, glyph and word in the danger colour, also for a child (%s)", async (locale, state, child) => {
+    document.documentElement.lang = locale;
+    const view = env.views[T.main]!;
+    env.views[T.main] = { ...view, threadStatus: "failed", children: view.children.map((item) => ({ ...item, threadStatus: "failed" })) };
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    const root = card()!;
+    const node = root.querySelector<HTMLElement>(".meta .state")!;
+    expect(node.getAttribute("data-state")).toBe("failed");
+    expect(node.textContent).toBe(state);
+    // Not the card that could not read its conversation: that one is "error".
+    expect(root.querySelector(".note.error")).toBeNull();
+    disclose("children");
+    const glyph = root.querySelector<HTMLElement>('[data-section="children"] .g')!;
+    expect([glyph.textContent, glyph.getAttribute("data-status"), glyph.title]).toEqual(["✗", "failed", child]);
+    // The colours: the danger token, never by colour alone (the word and the glyph say it too).
+    expect(CARD_CSS).toMatch(/\.card \.state\[data-state="failed"\][^{]*\{[^}]*var\(--sb-danger\)/u);
+    // The ✗ beside the word too: the state's glyph takes the state's colour.
+    expect(node.querySelector(".g")?.textContent).toBe("✗");
+    expect(CARD_CSS).toMatch(/\n\.card \.state \.g \{\s*color: inherit;\s*\}/u);
+    expect(CARD_CSS).toMatch(/\.card \.g\[data-status="failed"\][^{]*\{[^}]*var\(--sb-danger\)/u);
   });
 
   it.each([
@@ -309,6 +401,7 @@ describe("sidebar hover card", () => {
     delete issue.state;
     move(null, env.titleOf(T.old));
     await wait(SHOW_DELAY_MS);
+    disclose("refs");
     const selector = '[data-section="refs"] .ref-state';
     expect(text(card(), selector)).toBe(pending);
 
@@ -320,30 +413,36 @@ describe("sidebar hover card", () => {
   });
 
   it("marks a draft and shows what started it and the latest request", async () => {
+    env.views[T.old] = { ...env.views[T.old]!, shownTags: ["shop", "widgets"] };
     move(null, env.titleOf(T.old));
     await wait(SHOW_DELAY_MS);
     const root = card()!;
     expect(text(root, ".title-text")).toBe("登录页样式检查");
-    // No model has summarized it yet; the chip says so and explains what is shown instead.
-    expect(text(root, ".title .chip.draft")).toBe("未凝练");
-    expect(root.querySelector<HTMLElement>(".title .chip.draft")!.title).toContain("一两分钟内会自动凝练");
-    expect(text(root, ".resummarize")).toBe("↻ 立即凝练");
-    // A draft is no mainline yet: no "active", and no milestone section.
-    expect(root.querySelector(".meta .state")).toBeNull();
-    expect(text(root, ".meta .live")).toBe("空闲");
-    expect(texts(root, ".tags .chip")).toEqual(["shop", "widgets", "Issue #3"]);
-    expect(text(root, '[data-role="origin"]')).toBe("起因：把登录页的样式再检查一遍，错位的列出来");
-    expect(text(root, '[data-role="last"]')).toBe("最近请求：把登录页的样式再检查一遍2 天前");
-    expect(root.querySelector('[data-section="milestones"]')).toBeNull();
-    expect(texts(root, '[data-section="refs"] .ref-number')).toEqual(["Issue #3"]);
-    expect(text(root, '[data-section="refs"] .ref-title')).toBe("登录页按钮错位");
+    // No model has summarized it yet; the meta line says so, and explains nothing (the README does).
+    expect(text(root, ".meta .draft")).toBe("未凝练");
+    expect(root.querySelector<HTMLElement>(".meta .draft")!.hasAttribute("title")).toBe(false);
+    expect(text(root, ".resummarize")).toBe("↻ 凝练");
+    expect(root.querySelector<HTMLElement>(".resummarize")!.title).toContain("立即凝练");
+    // A draft is no mainline yet: its state is the thread's, with no progress.
+    expect(text(root, ".meta .state .word")).toBe("空闲");
+    expect(root.querySelector(".meta .progress, .rail")).toBeNull();
+    expect(text(root, ".meta .when")).toBe("2 天前");
+    expect(texts(root, ".foot .tag")).toEqual(["#shop", "#widgets"]);
+    expect(glance(root)).toEqual([
+      ["origin", "起因", "把登录页的样式再检查一遍，错位的列出来"],
+      ["asked", "请求", "把登录页的样式再检查一遍"],
+    ]);
+    expect(root.querySelector('button[data-disclose="milestones"]')).toBeNull();
+    disclose("refs");
+    expect(texts(card(), '[data-section="refs"] .ref-number')).toEqual(["Issue #3"]);
+    expect(text(card(), '[data-section="refs"] .ref-title')).toBe("登录页按钮错位");
   });
 
   it("shows where a child came from; clicking the parent opens it and hides the card", async () => {
     move(null, env.titleOf(T.child));
     await wait(SHOW_DELAY_MS);
-    const parent = card()!.querySelector<HTMLButtonElement>('.relations button[data-role="parent"]')!;
-    expect(text(parent, ".rel-label")).toBe("来自：");
+    const parent = card()!.querySelector<HTMLButtonElement>('.glance button.rel[data-role="parent"]')!;
+    expect(text(card(), 'dt[data-role="parent"]')).toBe("来自");
     expect(text(parent, ".rel-title")).toBe("修复结算页在窄屏下错位");
     move(env.titleOf(T.child), parent);
     parent.click();
@@ -355,12 +454,14 @@ describe("sidebar hover card", () => {
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
     move(env.titleOf(T.main), card());
+    disclose("children");
     card()!.querySelector<HTMLButtonElement>('[data-section="children"] button.child')!.click();
     expect(env.openThread).toHaveBeenLastCalledWith(T.child);
     expect(cardShown()).toBe(false);
 
     move(card(), env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
+    disclose("milestones");
     card()!.querySelector<HTMLButtonElement>(".task-child")!.click();
     expect(env.openThread).toHaveBeenLastCalledWith(T.child);
     expect(env.openThread).toHaveBeenCalledTimes(2);
@@ -378,7 +479,165 @@ describe("sidebar hover card", () => {
     // …and fills in as soon as the backend answers.
     await wait(0);
     expect(text(card(), ".title-text")).toBe("修复手机端菜单图标和标题重叠");
-    expect(text(card(), '.ms[data-state="current"] .ms-title')).toBe("定位样式来源");
+    expect(text(card(), '[data-role="now"] .now-title')).toBe("定位样式来源");
+  });
+
+  it("opens one section at a time, remembers per conversation which while the card stays, and forgets once it goes", async () => {
+    const open = () => card()!.querySelector(".section")?.getAttribute("data-section") ?? null;
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    disclose("children");
+    expect(open()).toBe("children");
+    disclose("milestones");
+    expect(open()).toBe("milestones");
+    expect(card()!.querySelectorAll(".section")).toHaveLength(1);
+    // Over to another conversation: nothing open there yet; then one of its own.
+    move(env.titleOf(T.main), env.titleOf(T.child));
+    await wait(0);
+    expect(open()).toBeNull();
+    // It has no children: no such section to open.
+    expect(card()!.querySelector('button[data-disclose="children"]')).toBeNull();
+    disclose("milestones");
+    // Back and forth: each keeps its own.
+    move(env.titleOf(T.child), env.titleOf(T.main));
+    await wait(0);
+    expect(open()).toBe("milestones");
+    disclose("refs");
+    move(env.titleOf(T.main), env.titleOf(T.child));
+    await wait(0);
+    expect(open()).toBe("milestones");
+    move(env.titleOf(T.child), env.titleOf(T.main));
+    await wait(0);
+    expect(open()).toBe("refs");
+    // The card goes: next time it starts closed.
+    move(env.titleOf(T.main), env.content);
+    await wait(HIDE_DELAY_MS);
+    expect(cardShown()).toBe(false);
+    move(env.content, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    expect(open()).toBeNull();
+  });
+
+  it("wraps the title and the glance rows to two lines; one still cut opens in full in place, and nothing that shows in full has a tooltip", async () => {
+    // Laid out: the latest request and the title need more than their two lines, the rest fit.
+    const cut = new Set(["asked", "title"]);
+    const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.clamp || this.classList.contains("clip-text") ? 40 : 0;
+    });
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      const line = this.dataset.clamp ?? this.closest<HTMLElement>("[data-clip]")?.dataset.clip;
+      return line && cut.has(line) && !this.classList.contains("open") ? 80 : 40;
+    });
+    try {
+      move(null, env.titleOf(T.main));
+      await wait(SHOW_DELAY_MS);
+      const root = card()!;
+      // No tooltip repeats a text the card shows: not on the title, not on a row of the glance.
+      expect(root.querySelector(".title [title], .title[title], .glance [title]:not(.t)")).toBeNull();
+      // What fits stays plain text.
+      expect(root.querySelector('[data-role="next"] button.clip')).toBeNull();
+      expect(root.querySelector('[data-role="next"] .clip-text')?.textContent).toBe("合并后验证");
+      // What is still cut is the button that opens it in full in place, saying so.
+      const ask = () => card()!.querySelector<HTMLButtonElement>('[data-role="asked"] button.clip')!;
+      expect(ask().getAttribute("aria-expanded")).toBe("false");
+      expect(ask().getAttribute("aria-label")).toBe("请求：维护者回复了 #42，帮我看看（显示全部）");
+      expect(ask().querySelector(".clip-text")!.classList.contains("open")).toBe(false);
+      ask().click();
+      expect(ask().getAttribute("aria-expanded")).toBe("true");
+      expect(ask().getAttribute("aria-label")).toBe("请求：维护者回复了 #42，帮我看看（收起）");
+      expect(ask().querySelector(".clip-text")!.classList.contains("open")).toBe(true);
+      // The focus stays on it across the redraw, so the keyboard can close it again.
+      expect(card()!.getRootNode() instanceof ShadowRoot ? (card()!.getRootNode() as ShadowRoot).activeElement : document.activeElement).toBe(ask());
+      ask().click();
+      expect(ask().getAttribute("aria-expanded")).toBe("false");
+      // The title too: two lines, then a button, never a tooltip over the card.
+      const title = card()!.querySelector<HTMLButtonElement>(".title button.clip")!;
+      expect(title.getAttribute("aria-label")).toBe("标题：修复结算页在窄屏下错位（显示全部）");
+      title.click();
+      expect(card()!.querySelector(".title button.clip")!.getAttribute("aria-expanded")).toBe("true");
+      expect(card()!.querySelector(".title [title]")).toBeNull();
+    } finally {
+      clientHeight.mockRestore();
+      scrollHeight.mockRestore();
+    }
+  });
+
+  it("handles a spin-off here in one click, drops it in two, and says on the card when a change did not go through", async () => {
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    const spinoff = () => card()!.querySelector('.spinoff[data-spinoff="s2"]')!;
+    expect(text(spinoff(), ".spinoff-label")).toBe("引申问题");
+    expect(texts(spinoff(), "button")).toEqual(["开子对话", "本对话处理", "忽略"]);
+    spinoff().querySelector<HTMLButtonElement>("button.keep")!.click();
+    await wait(10);
+    expect(env.mutated).toEqual([{ op: "spinoffKeep", threadId: T.main, spinoffId: "s2" }]);
+    expect(env.refresh).toHaveBeenCalled();
+    // Dropping it cannot be undone: the first click arms the button, and screen readers hear it.
+    const dismiss = () => spinoff().querySelector<HTMLButtonElement>("button.dismiss")!;
+    dismiss().click();
+    expect(dismiss().textContent).toBe("再点一次确认");
+    expect(dismiss().hasAttribute("data-confirm")).toBe(true);
+    expect(host()!.shadowRoot!.querySelector(".root > [aria-live]")!.textContent).toBe("忽略：3 秒内再点一次确认");
+    expect(env.mutated).toHaveLength(1);
+    dismiss().click();
+    await wait(10);
+    expect(env.mutated[1]).toEqual({ op: "spinoffDismiss", threadId: T.main, spinoffId: "s2" });
+    // A change that fails is said in the card's language, the raw cause in the tooltip.
+    const answer = env.invoke.getMockImplementation()!;
+    env.invoke.mockImplementation(async (method, params) => {
+      if (method === "mutate") throw new Error("[UNKNOWN_ITEM] No spin-off s2");
+      return answer(method, params);
+    });
+    spinoff().querySelector<HTMLButtonElement>("button.keep")!.click();
+    await wait(10);
+    const note = card()!.querySelector<HTMLElement>('.change-failed[role="alert"]')!;
+    expect(note.textContent).toBe("这一项已经不存在了");
+    expect(note.title).toBe("No spin-off s2");
+    // A cause the backend does not name: what did not happen, in words.
+    env.invoke.mockImplementation(async (method, params) => {
+      if (method === "mutate") throw new Error("Extension backend could not complete the call");
+      return answer(method, params);
+    });
+    spinoff().querySelector<HTMLButtonElement>("button.keep")!.click();
+    await wait(10);
+    const again = card()!.querySelector<HTMLElement>('.change-failed[role="alert"]')!;
+    expect(again.textContent).toBe("没有改成：后台没有完成这次请求");
+    expect(again.title).toBe("Extension backend could not complete the call");
+  });
+
+  it("shows the rows it will have while the view loads, then stays where it is as the data arrives and a section opens", async () => {
+    let release: () => void = () => undefined;
+    const answer = env.invoke.getMockImplementation()!;
+    env.invoke.mockImplementation(async (method, params) => {
+      if (method === "conversation" && (params as { threadId: string }).threadId === T.main) await new Promise<void>((resolve) => (release = resolve));
+      return answer(method, params);
+    });
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    // A skeleton of the usual rows: title and meta, the rail, four glance rows, the disclosure row, the footer.
+    expect(card()!.getAttribute("aria-busy")).toBe("true");
+    expect(card()!.querySelector(".head.skeleton .title .bone")).not.toBeNull();
+    expect(card()!.querySelector(".head.skeleton .meta .bone")).not.toBeNull();
+    expect(card()!.querySelectorAll(".glance.skeleton dd")).toHaveLength(4);
+    expect(card()!.querySelector(".more-row.skeleton")).not.toBeNull();
+    expect(card()!.querySelector(".foot.skeleton")).not.toBeNull();
+    expect(text(card(), ".sr-only")).toBe("正在读取…");
+    const top = card()!.style.top;
+    expect(top).toBe(`${ROW_TOP}px`);
+    // The view arrives and the card grows taller than the window: it stays put and scrolls inside.
+    Object.defineProperty(card(), "offsetHeight", { configurable: true, get: () => 900 });
+    release();
+    await wait(0);
+    expect(card()!.hasAttribute("aria-busy")).toBe(false);
+    expect(text(card(), ".title-text")).toBe("修复结算页在窄屏下错位");
+    expect(card()!.style.top).toBe(top);
+    expect(card()!.style.maxHeight).toBe(`${window.innerHeight - 8 - ROW_TOP}px`);
+    disclose("milestones");
+    expect(card()!.style.top).toBe(top);
+    // A new version of the same view: still in place.
+    env.publish("v-again");
+    await wait(0);
+    expect(card()!.style.top).toBe(top);
   });
 
   it("hides 150 ms after the pointer leaves the row, and stays while the pointer is on the card", async () => {
@@ -425,7 +684,7 @@ describe("sidebar hover card", () => {
     await wait(0);
     card()!.querySelector<HTMLButtonElement>(".compose-open")!.click();
     expect(card()!.style.left).toBe(`${SIDEBAR_WIDTH - 4 + 244 + 8}px`);
-    card()!.querySelector<HTMLButtonElement>(".compose .btn:not(.spawn)")!.click();
+    card()!.querySelector<HTMLButtonElement>(".compose-buttons .btn:not(.spawn)")!.click();
     move(card(), env.content);
     await wait(HIDE_DELAY_MS);
     expect(cardShown()).toBe(false);
@@ -554,7 +813,9 @@ describe("sidebar hover card", () => {
     const opened = vi.fn();
     picker.addEventListener("click", opened);
     const attach = card()!.querySelector<HTMLButtonElement>("button.attach")!;
-    expect(attach.title).toBe("添加照片、文件或视频；也可以粘贴截图，或把文件拖进卡片");
+    // Its name says what it adds; how else files get in (paste, drop) is the README's to say.
+    expect(attach.getAttribute("aria-label")).toBe("添加照片、文件或视频");
+    expect(attach.hasAttribute("title")).toBe(false);
     attach.focus();
     attach.click();
     expect(opened).toHaveBeenCalledTimes(1);
@@ -570,7 +831,8 @@ describe("sidebar hover card", () => {
     await wait(2000);
     expect(texts(card(), ".attachment-name")).toEqual(["录屏.mov", "notes.txt"]);
     expect(texts(card(), ".attachment-size")).toEqual(["1 KB", "5 B"]);
-    expect(texts(card(), ".attachment-icon")).toEqual(["🎬", "📄"]);
+    // What each file is, in words (no emoji).
+    expect(texts(card(), ".attachment-icon")).toEqual(["视频", "文件"]);
     // With files attached, the card no longer goes when the window or the pointer leaves.
     window.dispatchEvent(new Event("blur"));
     move(env.content, env.titleOf(T.child));
@@ -639,7 +901,10 @@ describe("sidebar hover card", () => {
       await wait(10);
     };
     await open();
-    expect(text(card(), ".compose-result")).toBe("没有开成：/v1/delegate/start answered HTTP 500");
+    // Said in the card's language; the raw cause in the tooltip.
+    expect(text(card(), ".compose-result")).toBe("没有开成：后台没有完成这次请求");
+    expect(card()!.querySelector<HTMLElement>(".compose-result")!.title).toBe("/v1/delegate/start answered HTTP 500");
+    expect(card()!.querySelector(".compose-result")!.getAttribute("role")).toBe("alert");
     expect(texts(card(), ".attachment-name")).toEqual(["data.csv"]);
     await open();
     expect(env.uploads.map(({ name }) => name)).toEqual(["data.csv", "data.csv"]);
@@ -664,7 +929,7 @@ describe("sidebar hover card", () => {
     card()!.querySelector<HTMLButtonElement>('[data-spawn="new"]')!.click();
     await wait(10);
     const notice = card()!.querySelector(".compose-result")!;
-    expect(notice.textContent).toBe("正在打开子对话：codexhost 还没答复，开好后会出现在本对话下方，先不要再点");
+    expect(notice.textContent).toBe("正在打开子对话：codexhost 还没答复，先不要再点");
     expect(notice.textContent).not.toContain("没有开成");
     expect(notice.getAttribute("role")).toBeNull();
     expect(host()!.shadowRoot!.querySelector(".root > [aria-live]")?.textContent).toBe(notice.textContent);
@@ -749,18 +1014,31 @@ describe("sidebar hover card", () => {
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
     const button = () => card()!.querySelector<HTMLButtonElement>(".resummarize")!;
-    expect(button().textContent).toBe("↻ 重新凝练");
+    expect(button().textContent).toBe("↻ 凝练");
+    expect(button().title).toBe("重新凝练");
     button().click();
     await wait(10);
     expect(env.invoke).toHaveBeenCalledWith("summarize", { threadId: T.main });
     expect(button().textContent).toBe("凝练中…");
     expect(button().disabled).toBe(true);
-    // The new summary comes with the next version.
+    // The new summary comes with the next version; when and by which model moved into the button's tooltip.
     env.views[T.main] = { ...env.views[T.main]!, summary: { at: Date.now() + 1000, model: "claude-haiku" } };
     env.publish("v-summary");
     await wait(10);
-    expect(button().textContent).toBe("↻ 重新凝练");
-    expect(text(card(), ".meta .summarized")).toBe("模型凝练 · 刚刚");
+    expect(button().textContent).toBe("↻ 凝练");
+    expect(button().title).toBe("重新凝练\n模型凝练 · 刚刚 · claude-haiku");
+    expect(card()!.querySelector(".meta .summarized")).toBeNull();
+  });
+
+  it("says in its state line that a conversation at rest is being summarized", async () => {
+    move(null, env.titleOf(T.old));
+    await wait(SHOW_DELAY_MS);
+    expect(card()!.querySelector(".meta .state")!.getAttribute("data-state")).toBe("idle");
+    card()!.querySelector<HTMLButtonElement>(".resummarize")!.click();
+    await wait(10);
+    const state = card()!.querySelector(".meta .state")!;
+    expect([state.getAttribute("data-state"), text(state, ".word")]).toEqual(["summarizing", "凝练中"]);
+    expect(state.querySelectorAll(".dots i")).toHaveLength(9);
   });
 
   it("says why a summary was refused when no model is set for the conversation's agent", async () => {
@@ -774,10 +1052,11 @@ describe("sidebar hover card", () => {
     const button = () => card()!.querySelector<HTMLButtonElement>(".resummarize")!;
     button().click();
     await wait(10);
-    expect(button().textContent).toBe("↻ 重新凝练");
+    expect(button().textContent).toBe("↻ 凝练");
     expect(button().disabled).toBe(false);
     const note = card()!.querySelector('.summary-refused[role="alert"]');
-    expect(note?.textContent).toContain("Claude Code 和 Codex 以外的 Agent 的对话不发给模型");
+    expect(note?.textContent).toContain("这个 Agent 的对话按设置不发给模型");
+    expect(note?.textContent).toContain("「设置」");
     expect(note?.textContent).toContain("总览页「设置」");
     // Another cause the backend names is said in the card's language too.
     env.invoke.mockImplementation(async (method: string, params?: unknown) => {
@@ -787,6 +1066,7 @@ describe("sidebar hover card", () => {
     button().click();
     await wait(10);
     expect(card()!.querySelector('.summary-refused[role="alert"]')?.textContent).toBe("主线数据已满，请在总览页删除不用的主线");
+    expect(card()!.querySelector<HTMLElement>('.summary-refused[role="alert"]')!.title).toBe("The mainline state is full; delete mainlines you no longer need in the overview");
     // A failure without a known code only puts the button back, as before.
     env.invoke.mockImplementation(async (method: string, params?: unknown) => {
       if (method === "summarize") throw new Error("[INTERNAL] backend exploded");
@@ -795,7 +1075,7 @@ describe("sidebar hover card", () => {
     button().click();
     await wait(10);
     expect(card()!.querySelector(".summary-refused")).toBeNull();
-    expect(button().textContent).toBe("↻ 重新凝练");
+    expect(button().textContent).toBe("↻ 凝练");
     // Closing the card forgets the note.
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(cardShown()).toBe(false);
@@ -812,31 +1092,51 @@ describe("sidebar hover card", () => {
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
     const section = (role: string) => card()!.querySelector(`[data-section="${role}"]`)!;
+    disclose("refs");
     expect(section("refs").querySelectorAll(".ref")).toHaveLength(3);
     const moreRefs = section("refs").querySelector<HTMLButtonElement>("button.more")!;
     expect(moreRefs.textContent).toBe("还有 2 个");
     moreRefs.click();
     expect(section("refs").querySelectorAll(".ref")).toHaveLength(5);
     expect(section("refs").querySelector("button.more")).toBeNull();
+    disclose("children");
     expect(section("children").querySelectorAll(".child")).toHaveLength(6);
     section("children").querySelector<HTMLButtonElement>("button.more")!.click();
     expect(section("children").querySelectorAll(".child")).toHaveLength(8);
   });
 
-  it("puts GitHub news first and lets the user mark it seen", async () => {
+  it("shows unseen GitHub news in a band under the glance, and lets the user mark it seen", async () => {
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
-    const first = card()!.querySelector(".section");
-    expect(first?.getAttribute("data-section")).toBe("news");
-    expect(first!.textContent).toContain("#42");
-    expect(first!.textContent).toContain("有新评论");
-    first!.querySelector<HTMLButtonElement>(".news-meta .btn")!.click();
+    const band = card()!.querySelector<HTMLElement>('[data-section="news"]')!;
+    expect(band.previousElementSibling?.classList.contains("glance")).toBe(true);
+    expect(band.getAttribute("aria-label")).toBe("PR 与 Issue 新动态");
+    const row = band.querySelector(".news-row")!;
+    expect([text(row, ".news-ref"), text(row, ".news-what"), text(row, ".news-age")]).toEqual(["#42", "有新评论", "25m"]);
+    expect(row.querySelector(".pix")).not.toBeNull();
+    row.querySelector<HTMLButtonElement>("button.seen")!.click();
     await wait(10);
     expect(env.invoke).toHaveBeenCalledWith("refs.seen", { key: "acme/widgets#42" });
     expect(env.refresh).toHaveBeenCalled();
   });
 
-  it("rings a bell on the row of a conversation with unseen GitHub news, until it is seen", async () => {
+  it("shows the two newest pieces of news and the rest behind +N", async () => {
+    const base = env.views[T.main]!;
+    const ref = base.refs[0]!;
+    const news = [42, 43, 44, 45].map((number, index) => ({ ...ref, key: `acme/widgets#${number}`, number, activity: { at: NOW - (index + 1) * 60_000, reason: "comment", unseen: true } }));
+    env.views[T.main] = { ...base, refs: news };
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    expect(texts(card(), ".news-row .news-ref")).toEqual(["#42", "#43"]);
+    const more = card()!.querySelector<HTMLButtonElement>(".news-more")!;
+    expect(more.textContent).toBe("+2");
+    expect(more.getAttribute("aria-label")).toBe("还有 2 条新动态");
+    more.click();
+    expect(texts(card(), ".news-row .news-ref")).toEqual(["#42", "#43", "#44", "#45"]);
+    expect(card()!.querySelector(".news-more")).toBeNull();
+  });
+
+  it("puts a square on the row of a conversation with unseen GitHub news, until it is seen", async () => {
     const marker = () => host()?.shadowRoot?.querySelector<HTMLElement>(`.news-marker[data-thread="${T.main}"]`) ?? null;
     // The row's own icon, indented, with an empty strip before it (rows inside a project).
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -845,7 +1145,9 @@ describe("sidebar hover card", () => {
     env.publish("v-news", { alerts: [ref42] });
     await wait(0);
     expect(marker()?.hidden).toBe(false);
-    expect(marker()!.textContent).toBe("🔔");
+    // A 6 px square, no glyph: its tooltip says what it is in words.
+    expect(marker()!.textContent).toBe("");
+    expect(marker()!.title).toBe("PR 与 Issue 新动态");
     // Centered in the strip left of the icon, level with the row: clear of the icon, the title and the buttons.
     expect([marker()!.style.left, marker()!.style.top]).toEqual([`${(0 + 40 - 4) / 2}px`, `${ROW_TOP + ROW_HEIGHT / 2}px`]);
     // With no room before the icon, it goes on the icon's corner.
@@ -865,7 +1167,7 @@ describe("sidebar hover card", () => {
     expect(marker()).toBeNull();
   });
 
-  it("leaves the bell until the user acts on it: a click on the row while the bell shows, not on another row or the row's own buttons", async () => {
+  it("leaves the square until the user acts on it: a click on the row while the square shows, not on another row or the row's own buttons", async () => {
     const marker = () => host()?.shadowRoot?.querySelector<HTMLElement>(`.news-marker[data-thread="${T.main}"]`) ?? null;
     const seen = () => env.invoke.mock.calls.filter(([method]) => method === "refs.seenForThread").map(([, params]) => params);
     const click = (element: Element) => {
@@ -895,7 +1197,7 @@ describe("sidebar hover card", () => {
     expect(env.refresh).toHaveBeenCalled();
   });
 
-  it("counts a click on the row while its card shows the news, though no bell was in sight", async () => {
+  it("counts a click on the row while its card shows the news, though no square was in sight", async () => {
     const seen = () => env.invoke.mock.calls.filter(([method]) => method === "refs.seenForThread").map(([, params]) => params);
     // No news in the snapshot yet, so no bell: the card has it from the conversation's view.
     move(null, env.titleOf(T.old));
@@ -916,7 +1218,7 @@ describe("sidebar hover card", () => {
     expect(seen()).toEqual([{ threadId: T.main }]);
   });
 
-  it("counts Enter on a row whose bell is in sight once, with the click it may bring", async () => {
+  it("counts Enter on a row whose square is in sight once, with the click it may bring", async () => {
     const seen = () => env.invoke.mock.calls.filter(([method]) => method === "refs.seenForThread").map(([, params]) => params);
     const row = env.rows[T.main]!;
     env.rows[T.child]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -973,11 +1275,16 @@ describe("sidebar hover card", () => {
     env.failing.add(T.main);
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
-    expect(texts(card(), ".note.error")).toEqual(["读取失败：backend exploded"]);
+    // The state says the card could not read it (not "failed", which is a failed last turn); one
+    // line says why in the card's language, the raw cause in its tooltip.
+    expect(text(card(), '.meta .state[data-state="error"]')).toBe("✕读取失败");
+    expect(card()!.querySelector('.meta .state[data-state="failed"]')).toBeNull();
+    expect(texts(card(), ".note.error")).toEqual(["后台没有完成这次请求"]);
+    expect(card()!.querySelector<HTMLElement>(".note.error")!.title).toBe("backend exploded");
     // A conversation the backend does not know.
     move(env.titleOf(T.main), env.titleOf(T.other));
     await wait(0);
-    expect(texts(card(), ".note.error")).toEqual(["读取失败：找不到这个对话"]);
+    expect(texts(card(), ".note.error")).toEqual(["找不到这个对话"]);
     // Tried again on the next visit.
     env.failing.delete(T.main);
     move(env.titleOf(T.other), env.titleOf(T.main));
@@ -1017,6 +1324,7 @@ describe("sidebar hover card", () => {
     env.publish("v1");
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
+    disclose("children");
     const child = card()!.querySelector('[data-section="children"] button.child');
     env.publish("v2");
     await wait(0);
@@ -1024,13 +1332,13 @@ describe("sidebar hover card", () => {
     expect(card()!.querySelector('[data-section="children"] button.child')).toBe(child);
   });
 
-  it("folds long runs of reached milestones and done tasks, and unfolds them on request", async () => {
+  it("folds the oldest reached milestones past eight, and done tasks, and unfolds them on request", async () => {
     const view = env.views[T.main]!;
-    const reached: MilestoneView[] = Array.from({ length: 6 }, (_, index) => ({
+    const reached: MilestoneView[] = Array.from({ length: 12 }, (_, index) => ({
       id: `d${index}`,
       title: `阶段 ${index + 1}`,
       state: "done",
-      doneAt: NOW - (10 - index) * 3_600_000,
+      doneAt: NOW - (20 - index) * 3_600_000,
       tasks: [],
     }));
     const current = view.milestones.find((milestone) => milestone.state === "current")!;
@@ -1038,19 +1346,33 @@ describe("sidebar hover card", () => {
       ...Array.from({ length: 5 }, (_, index) => ({ id: `x${index}`, text: `做完的事 ${index + 1}`, done: true, at: NOW - 600_000 })),
       ...current.tasks,
     ];
-    env.views[T.main] = { ...view, milestones: [...reached, current], progress: { done: 6, total: 7 } };
+    env.views[T.main] = { ...view, milestones: [...reached, current], progress: { done: 12, total: 13 } };
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
-    expect(text(card(), 'button.more[data-expand="milestones"]')).toBe("还有 3 个更早的里程碑");
-    expect(texts(card(), ".ms-title")).toEqual(["阶段 4", "阶段 5", "阶段 6", "维护者审查"]);
+    disclose("milestones");
+    // Thirteen milestones: the five oldest reached fold away, eight stay in sight.
+    expect(text(card(), 'button.more[data-expand="milestones"]')).toBe("还有 5 个更早的里程碑");
+    expect(texts(card(), ".ms-title")).toEqual(["阶段 6", "阶段 7", "阶段 8", "阶段 9", "阶段 10", "阶段 11", "阶段 12", "维护者审查"]);
     expect(text(card(), 'button.more[data-expand="tasks"]')).toBe("还有 2 项已完成");
     expect(texts(card(), '.task[data-kind="done"] .task-text')).toEqual(["做完的事 3", "做完的事 4", "做完的事 5"]);
 
     card()!.querySelector<HTMLButtonElement>('button.more[data-expand="milestones"]')!.click();
-    expect(card()!.querySelectorAll(".ms")).toHaveLength(7);
+    expect(card()!.querySelectorAll(".ms")).toHaveLength(13);
     card()!.querySelector<HTMLButtonElement>('button.more[data-expand="tasks"]')!.click();
     expect(card()!.querySelectorAll('.task[data-kind="done"]')).toHaveLength(5);
     expect(cardShown()).toBe(true);
+  });
+
+  it("does not fold eight milestones or fewer", async () => {
+    const view = env.views[T.main]!;
+    const reached: MilestoneView[] = Array.from({ length: 6 }, (_, index) => ({ id: `d${index}`, title: `阶段 ${index + 1}`, state: "done", doneAt: NOW - (10 - index) * 3_600_000, tasks: [] }));
+    const current = view.milestones.find((milestone) => milestone.state === "current")!;
+    env.views[T.main] = { ...view, milestones: [...reached, current, view.milestones[3]!], progress: { done: 6, total: 8 } };
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    disclose("milestones");
+    expect(card()!.querySelector('button.more[data-expand="milestones"]')).toBeNull();
+    expect(card()!.querySelectorAll(".ms")).toHaveLength(8);
   });
 
   it("keeps the card by its row when the host redraws the row while the pointer rests", async () => {
@@ -1081,13 +1403,18 @@ describe("sidebar hover card", () => {
     document.documentElement.lang = "en";
     move(null, env.titleOf(T.old));
     await wait(SHOW_DELAY_MS);
-    expect(text(card(), ".chip.draft")).toBe("Not summarized");
-    expect(text(card(), '[data-role="origin"] .label')).toBe("Started with:");
+    expect(text(card(), ".meta .draft")).toBe("Not summarized");
+    expect(text(card(), 'dt[data-role="origin"]')).toBe("Origin");
     move(env.titleOf(T.old), env.titleOf(T.main));
     await wait(0);
-    expect(text(card(), ".meta .state")).toBe("Active");
+    expect(text(card(), ".meta .state .word")).toBe("Running");
+    expect(glance(card()).map(([, label]) => label)).toEqual(["Now", "Next", "Last", "Asked"]);
+    expect(texts(card(), "button.disclose .label")).toEqual(["Milestones", "Children", "PR/Issue"]);
+    expect(texts(card(), ".foot button")).toEqual(["+ Child", "↻ Summarize"]);
+    disclose("milestones");
     expect(text(card(), '.task[data-kind="now"] .now-label')).toBe("Doing");
-    expect(text(card(), '[data-section="children"] .section-title')).toBe("Child conversations (1)");
+    disclose("children");
+    expect(card()!.querySelector('[data-section="children"]')!.getAttribute("aria-label")).toBe("Child conversations (1)");
   });
 
   it("leaves nothing behind when stopped", async () => {
@@ -1310,14 +1637,14 @@ describe("a conversation on another computer", () => {
     await wait(SHOW_DELAY_MS);
     expect(env.invoke).toHaveBeenCalledWith("conversation", { threadId: T.main, hostId: HOST });
     expect(text(card(), ".head .host")).toBe("测试主机 · 已连接");
-    expect(card()!.querySelector(".head .host .dot")!.getAttribute("data-host")).toBe("connected");
+    expect(card()!.querySelector(".head .host")!.getAttribute("data-state")).toBe("connected");
     card()!.querySelector<HTMLButtonElement>(".resummarize")!.click();
     await wait(10);
     expect(env.invoke).toHaveBeenCalledWith("summarize", { threadId: T.main, hostId: HOST });
     // No files: none is offered, and dropping some says why.
     card()!.querySelector<HTMLButtonElement>(".compose-open")!.click();
     expect(card()!.querySelector("button.attach")).toBeNull();
-    const why = "这个对话在另一台电脑上，子对话也开在那里，那台电脑读不到本机的文件，所以不能附带照片、文件或视频";
+    const why = "这个对话在另一台电脑上，子对话不能附带本机的文件";
     expect(text(card(), ".compose-notice")).toBe(why);
     card()!.dispatchEvent(withFiles("drop", [new File(["a,b"], "data.csv", { type: "text/csv" })], "dataTransfer"));
     expect(card()!.querySelector(".attachment")).toBeNull();
@@ -1335,12 +1662,21 @@ describe("a conversation on another computer", () => {
     expect(env.openThread).toHaveBeenCalledWith("kid-1", HOST);
   });
 
+  it("names its host when a spin-off is handled here", async () => {
+    move(null, env.titleOf(T.main));
+    await wait(SHOW_DELAY_MS);
+    card()!.querySelector<HTMLButtonElement>('.spinoff[data-spinoff="s2"] button.keep')!.click();
+    await wait(10);
+    expect(env.mutated).toEqual([{ op: "spinoffKeep", threadId: T.main, spinoffId: "s2", hostId: HOST }]);
+  });
+
   it("opens its child conversations by their host", async () => {
     const view = env.views[T.main]!;
     env.views[T.main] = { ...view, children: view.children.map((child) => ({ ...child, hostId: HOST })) };
     move(null, env.titleOf(T.main));
     await wait(SHOW_DELAY_MS);
     move(env.titleOf(T.main), card());
+    disclose("children");
     card()!.querySelector<HTMLButtonElement>('[data-section="children"] button.child')!.click();
     expect(env.openThread).toHaveBeenLastCalledWith(T.child, HOST);
   });
@@ -1354,37 +1690,29 @@ describe("a conversation on another computer", () => {
     await wait(10);
     expect(env.invoke).toHaveBeenCalledWith("conversation", { threadId: T.child });
     expect(card()!.querySelector(".head .host")).toBeNull();
-    expect(card()!.querySelector(".compose")).not.toBeNull();
+    // A local conversation offers a child as usual.
+    expect(card()!.querySelector(".foot .compose-open")).not.toBeNull();
   });
 });
 
-describe("milestone badge on the row", () => {
-  it("shows ◆ reached/total just left of the row's pin and archive buttons while the row is hovered", async () => {
+describe("the hovered row", () => {
+  it("gets nothing drawn on it: the card's meta line says how far it got", async () => {
     move(null, env.titleOf(T.main));
     await wait(PREFETCH_DELAY_MS);
-    const mark = badge()!;
-    expect(mark.hidden).toBe(false);
-    expect(mark.textContent).toBe("◆2/4");
-    expect(text(mark, ".count")).toBe("2/4");
-    expect(mark.style.left).toBe(`${PIN_LEFT - 6}px`);
-    expect(mark.style.top).toBe(`${ROW_TOP + ROW_HEIGHT / 2}px`);
-    // The host's row itself is untouched.
+    // Fetched while the pointer rests, but nothing of the extension's sits on the row, over its title or its buttons.
+    expect(host()?.shadowRoot?.querySelector(".badge") ?? null).toBeNull();
     expect(env.rows[T.main]!.children).toHaveLength(3);
-
-    move(env.titleOf(T.main), env.content);
-    expect(mark.hidden).toBe(true);
-  });
-
-  it("shows only for conversations with milestones", async () => {
-    move(null, env.titleOf(T.old));
     await wait(SHOW_DELAY_MS);
-    expect(cardShown()).toBe(true);
-    expect(badge()!.hidden).toBe(true);
-    move(env.titleOf(T.old), env.titleOf(T.child));
+    expect(text(card(), ".meta .progress")).toBe("2/4");
+    // The overlay holds the card, the news squares, the summary with its list, the file picker and the status line: nothing else.
+    expect([...host()!.shadowRoot!.querySelector(".root")!.children].map((child) => child.className)).toEqual(["card", "summary", "news-list", "picker", "sr-only"]);
+    move(env.titleOf(T.main), env.titleOf(T.child));
     await wait(0);
-    expect(badge()!.hidden).toBe(false);
-    expect(text(badge(), ".count")).toBe("0/1");
-    expect(badge()!.style.top).toBe(`${ROW_TOP + ROW_HEIGHT + ROW_HEIGHT / 2}px`);
+    expect(text(card(), ".meta .progress")).toBe("0/1");
+    move(env.titleOf(T.child), env.titleOf(T.old));
+    await wait(0);
+    // No milestones, no progress.
+    expect(card()!.querySelector(".meta .progress")).toBeNull();
   });
 });
 
@@ -1402,8 +1730,8 @@ describe("news whose conversation has no row in sight", () => {
     return { left, top, right: left + 44, bottom: top + 20 };
   };
 
-  it("counts it in one 🔔 N button at the top of the sidebar: a row folded away, of no size, scrolled away, or none", async () => {
-    // Every conversation with news has a row in sight: bells on the rows, no summary.
+  it("counts it in one ■ N button at the top of the sidebar: a row folded away, of no size, scrolled away, or none", async () => {
+    // Every conversation with news has a row in sight: squares on the rows, no summary.
     env.publish("v1", { alerts: [ref42, ref7] });
     await wait(0);
     expect(marker(T.main)).not.toBeNull();
@@ -1419,9 +1747,11 @@ describe("news whose conversation has no row in sight", () => {
     expect(shownSummary()?.tagName).toBe("BUTTON");
     expect(summary()!.getAttribute("type")).toBe("button");
     expect(summary()!.getAttribute("aria-label")).toBe("2 条 PR 与 Issue 新动态");
-    expect(summary()!.textContent).toBe("🔔2");
+    // An accent square and the count: the square is drawn, the count is text.
+    expect(summary()!.querySelector(".pix")).not.toBeNull();
+    expect(summary()!.textContent).toBe("2");
     expect(marker(T.old)).toBeNull();
-    // A row in sight keeps its own bell and is not counted.
+    // A row in sight keeps its own square and is not counted.
     expect(marker(T.main)).not.toBeNull();
     // At the top of the sidebar, clear of its first section's title and its rows.
     const spot = boxOfSummary();
@@ -1436,7 +1766,7 @@ describe("news whose conversation has no row in sight", () => {
     box(env.rows[T.old]!, { left: 0, top: 900, width: SIDEBAR_WIDTH, height: ROW_HEIGHT });
     await wait(REBIND_MS);
     expect(summary()!.getAttribute("data-count")).toBe("2");
-    // In sight again: its bell is back on its row, and the summary counts one.
+    // In sight again: its square is back on its row, and the summary counts one.
     box(env.rows[T.old]!, { left: 0, top: ROW_TOP + 2 * ROW_HEIGHT, width: SIDEBAR_WIDTH, height: ROW_HEIGHT });
     await wait(REBIND_MS);
     expect(marker(T.old)).not.toBeNull();
@@ -1558,36 +1888,32 @@ describe("hover layout", () => {
     expect(cardSpot(rect(0, 100, 260, 32), sidebar, size, viewport, rect(256, 100, 244, 196))).toEqual({ left: 508, top: 100 });
   });
 
-  it("finds the row's own controls, or falls back to the row's right end", () => {
+  it("puts the news square left of the row's icon, clear of the title and the row's own buttons", () => {
+    const sidebar = document.createElement("nav");
+    box(sidebar, { left: 0, top: 0, width: 260, height: 800 });
     const row = document.createElement("div");
     box(row, { left: 0, top: 100, width: 260, height: 32 });
-    const label = document.createElement("span");
-    label.textContent = "A long conversation title";
-    box(label, { left: 12, top: 107, width: 200, height: 18 });
-    row.append(label);
-    document.body.append(row);
-    expect(badgeSpot(row, null)).toEqual({ x: 250, y: 116 });
-
-    const time = document.createElement("span");
-    time.textContent = "3h";
-    box(time, { left: 230, top: 107, width: 20, height: 18 });
-    row.append(time);
-    expect(badgeSpot(row, null)).toEqual({ x: 224, y: 116 });
-
-    // The end of a long title, which Codex Desktop draws as its own piece, is not a control.
-    const suffix = document.createElement("span");
-    suffix.textContent = "左侧虽然同步了工作区但是内部的对话";
-    box(suffix, { left: 140, top: 107, width: 85, height: 18 });
-    row.append(suffix);
-    expect(badgeSpot(row, null)).toEqual({ x: 224, y: 116 });
-
-    // Scrolled out of the sidebar: no badge.
-    const sidebar = document.createElement("nav");
-    box(sidebar, { left: 0, top: 200, width: 260, height: 400 });
-    expect(badgeSpot(row, sidebar)).toBeNull();
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    box(icon, { left: 36, top: 108, width: 16, height: 16 });
+    const title = document.createElement("span");
+    title.textContent = "A long conversation title";
+    box(title, { left: 58, top: 107, width: 140, height: 18 });
+    const pin = document.createElement("button");
+    box(pin, { left: 206, top: 106, width: 20, height: 20 });
+    row.append(icon, title, pin);
+    sidebar.append(row);
+    document.body.append(sidebar);
+    const spot = newsBadgeSpot(row, sidebar)!;
+    // A 6 px square around this point.
+    const square = { left: spot.x - 3, right: spot.x + 3, top: spot.y - 3, bottom: spot.y + 3 };
+    expect(square.right).toBeLessThanOrEqual(36);
+    for (const other of [title, pin]) {
+      const rect = other.getBoundingClientRect();
+      expect(square.right <= rect.left || square.left >= rect.right || square.bottom <= rect.top || square.top >= rect.bottom).toBe(true);
+    }
   });
 
-  it("puts no bell on a row folded into a group of no height, or in one not shown", () => {
+  it("puts no square on a row folded into a group of no height, or in one not shown", () => {
     const sidebar = document.createElement("nav");
     box(sidebar, { left: 0, top: 0, width: 260, height: 800 });
     const group = document.createElement("div");

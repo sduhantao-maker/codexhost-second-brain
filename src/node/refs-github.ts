@@ -20,7 +20,17 @@ export interface RefNews {
   events: GitHubEvent[];
 }
 
-// The latest comments and reviews are plenty: news is looked into within minutes.
+/** Who closed or reopened it, and when: the timeline's ClosedEvent and ReopenedEvent. */
+const STATE_CHANGES = `timelineItems(last: 20, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+          nodes { __typename ... on ClosedEvent { createdAt actor { __typename login } } ... on ReopenedEvent { createdAt actor { __typename login } } }
+        }`;
+
+/**
+ * The latest comments, reviews, closes and reopenings are plenty: news is looked into within
+ * minutes. It is one request for each PR or issue GitHub notifies about, as it was before closes
+ * and reopenings were asked for too: one `gh api graphql` call, which GitHub counts as one point of
+ * its GraphQL rate limit (three connections of at most 50, 50 and 20 nodes).
+ */
 const NEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
@@ -29,10 +39,12 @@ const NEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
         title state mergedAt mergedBy { __typename login }
         comments(last: 50) { nodes { createdAt author { __typename login } } }
         reviews(last: 50) { nodes { submittedAt state author { __typename login } } }
+        ${STATE_CHANGES}
       }
       ... on Issue {
         title state
         comments(last: 50) { nodes { createdAt author { __typename login } } }
+        ${STATE_CHANGES}
       }
     }
   }
@@ -52,7 +64,8 @@ function actor(raw: unknown): Pick<GitHubEvent, "login" | "bot"> {
 
 /**
  * Looks up a PR or issue with its latest comments (by when they were posted, so edits do not
- * show), reviews (by when they were submitted) and merge. Nothing when it cannot be read.
+ * show), reviews (by when they were submitted), merge, closes and reopenings, and its state as it
+ * is now. Nothing when it cannot be read.
  */
 export async function lookUpNews(runGh: RunGh, ref: Pick<Ref, "repo" | "number">): Promise<RefNews | undefined> {
   const [owner = "", name = ""] = ref.repo.split("/");
@@ -79,6 +92,12 @@ export async function lookUpNews(runGh: RunGh, ref: Pick<Ref, "repo" | "number">
   }
   const mergedAt = timeOf(item.mergedAt);
   if (Number.isFinite(mergedAt)) events.push({ kind: "merged", at: mergedAt, ...actor(item.mergedBy) });
+  // In the order they happened, after the merge: of a merge and its own close, the close is listed last.
+  for (const change of nodes(item.timelineItems)) {
+    const kind = change.__typename === "ClosedEvent" ? "closed" : change.__typename === "ReopenedEvent" ? "reopened" : undefined;
+    const at = timeOf(change.createdAt);
+    if (kind && Number.isFinite(at)) events.push({ kind, at, ...actor(change.actor) });
+  }
   const state: RefState | undefined =
     item.state === "MERGED" || Number.isFinite(mergedAt) ? "merged" : item.state === "CLOSED" ? "closed" : item.state === "OPEN" ? "open" : undefined;
   const viewer = isRecord(data.viewer) && typeof data.viewer.login === "string" ? data.viewer.login : undefined;

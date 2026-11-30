@@ -1,5 +1,71 @@
 # 更新记录 / Changelog
 
+## 0.11.0
+
+悬停卡片改成一眼就能看清的样子。最上面是标题和一行状态：一个词说明这个对话现在怎样（失败、等你处理、运行中、凝练中、已完成、已暂停、空闲，几种同时成立时只说最要紧的一个），后面是已达成/总数和多久以前；下面是一条 2 像素的进度条，再下面四行：现在（当前里程碑和正在做的支线任务）、接着（下一个计划的里程碑）、刚才（最近达成的里程碑和时间）、请求（你最近一次的请求）。PR 或 Issue 有未看的新动态时，显示最新的两条和「知道了」。里程碑、子对话、PR 与 Issue 收在一行里，点哪个就在卡片里原地展开哪个，一次一个。卡片底部是「+ 子对话」「↻ 凝练」和最多两个标签。数据还没到时先画同样高度的空行，到了也不跳动；读取失败时用你的语言说明，原始错误放在提示里。
+
+整体换成终端风格：结构用等宽字（标签、计数、编号、时间、状态、按键），标题和句子仍用系统字体；只用一种强调色，绿、黄、红、紫只表示状态；细线代替卡片和胶囊底色，字形代替图标和表情符号。浅色和深色各一套颜色，每种文字在它所在的背景上都达到 4.5:1。设置了减少动态效果时，运行中旁边的点阵也静止不动。
+
+侧栏行上的 🔔 换成行图标左侧一个 6 像素的强调色小方块，侧栏顶部的「🔔 N」换成「■ N」，什么时候出现、什么时候消失都和以前一样。悬停的行上原来画在标题上面的进度胶囊「◆ 2/4」去掉了：它遮住标题，和宿主自己的按钮挤在一起，又和卡片里的进度重复。现在插件在宿主的行上只画那个小方块。
+
+主线胶囊（默认关闭）只剩一行：状态、标题、正在做和进度，有新动态时前面加「■ N」。点开是和悬停卡片一样的内容，胶囊里不再编辑主线；标题、标签、里程碑和支线任务都在总览页改。
+
+标签改为最多两个共用的分面：项目或仓库（如 shop-web），或者工作类型（如 修复、文档）。卡片、总览页和给 Agent 的上下文只显示和别的对话共用、标题里没有、不是 PR 或 Issue 编号也不是版本号的标签，共用最多的在前，最多两个；你手动设的照常显示。已有的数据一个字也不改写，也不为整理旧标签调用模型：只属于一个对话的旧标签只是不再显示，仍然能用来找到这个对话，标签编辑器里也还是完整的列表。
+
+凝练时发给模型的内容多了一样：为了让模型沿用已有的标签、不另起一个近似的，会附上其他对话里共用最多的至多 30 个标签。只取设置里本来就发给同一个模型的那些对话的标签，所以不会有标签发给一个本来收不到它所在对话的服务商；不含 PR 和 Issue 编号、版本号，发送前和其余内容一样先遮掉密钥。新凝练的里程碑标题也更短：中文不超过 16 个字、英文不超过 8 个词，写成果；除非这个里程碑就是一次发布，否则不写版本号，也不加括号里的状态说明。已有的里程碑不改写。
+
+总览页最上面是「需要你」：上一轮失败的对话、等你回答的对话、PR 与 Issue 有未看新动态的对话、有引申问题没处理的对话，每个一行，写明原因和多久以前，先显示 8 行。下面的列表每个对话一行：状态字形、标题、正在做、已达成/总数、2 像素的进度条和时长。可以只用键盘：j/k 或方向键移动，Enter 展开，o 打开对话，/ 跳到搜索，Esc 收起；输入框有焦点时这些键不起作用。页头不再显示「第二大脑」（宿主的页签上已经有了），搜索框占满这一行。
+
+新增两种状态。codexhost 说一个对话的上一轮失败时，卡片、胶囊和总览页把它排在最前，写「✗ 失败」，「需要你」里写「上一轮失败」，直到这个对话再跑起来；你自己中断的一轮不算失败。Codex Desktop 的线程树分不出失败和空闲，所以开着 Desktop 时插件也读 codexhost 最近更新的对话列表（和 Web 上一样，最多每 20 秒一次）。后台自己开始的凝练（回复之后、整理旧对话时）以前看不出来；现在快照带上正在凝练的对话，卡片和总览页的行也显示「凝练中」，和你自己点的凝练一样。
+
+还修了一处：codexhost 在子对话停下时写进父对话的通知（「[codexhost thread watch] …」）以前被当成你的最近请求，显示在卡片的「请求」一行。现在它不算请求，卡片保留你上一次真正说的话。
+
+底色更沉稳，也可以是毛玻璃。浅色不再用纯白：实色时卡片和页面是 #f4f4f1 一类的米白，悬停行和细线跟着调整，为此浅色的「等你处理」和青蓝强调色只调了明度，仍在每种背景上达到 4.5:1。默认打开的「毛玻璃背景」让总览页不画自己的底色，直接用宿主自己的页面背景（宿主设了壁纸时就看得见壁纸），里面的填充和细线用文字颜色的几个百分点；悬停卡片、主线胶囊和它的弹出卡片、「■ N」和它的列表、「★ 收藏」按钮是半透明的毛玻璃（浅色 82%、深色 92% 的底色加模糊，背后是纯黑或纯白时文字仍有 7:1）。关掉这项、系统设置了减少透明度、或浏览器不支持毛玻璃时，都用实色。
+
+强调色可以选：青蓝（默认）、蓝、墨色、橙棕，在总览页「设置」的「外观」里点色块，或在 codexhost 的插件设置里选，卡片、侧栏的小方块、胶囊、「★ 收藏」和总览页马上跟着变。凡是要突出的都用这一种颜色：字段标签、「现在」后面的当前里程碑、运行中的状态和点阵、亮起的「PR/Issue」、新动态的小方块和「■ N」、链接和操作（+ 子对话、↻ 凝练、跳转等）、当前页签和光标；进度条用同一色系的填充色。墨色用紫色做强调、墨色做进度条。等你处理、已完成、失败、已合并仍各用自己的颜色。
+
+标签读起来像标签：卡片上的「现在、接着、刚才、请求、来自、关联、起因」，总览页展开行和 PR 页签里的「最近请求、当时的问题、说明、来源对话」，以及分组和小节的标题，都用等宽的强调色，后面的内容用正文颜色，灰色只留给时间、数量、编号和仓库名。卡片的标题和每一行最多两行，还被截断的一行点一下就在原地展开全文，再点收起；提示框只在文字真被截断时出现，不再盖住卡片。页脚的「+ 子对话」「↻ 凝练」在任何宽度下都不换行，标签用剩下的位置、放不下时整体省略，太窄时不显示。总览页的标题和「正在做」也只在被截断时才有提示。
+
+PR 或 Issue 有未看的新动态时，卡片上的「PR/Issue N」变成强调色、前面带小方块，展开后那一条写明发生了什么、多久以前和「知道了」；总览页展开行的「PR 与 Issue」和 PR 页签的计数也一样。别人关闭或重新打开 PR、Issue 现在也算新动态，和合并一样谁做的都算（机器人做的也算），合并时顺带的关闭不另算一条，你自己的操作从不算；卡片、列表和总览页写「已关闭」「重新打开」。
+
+「PR 与 Issue」页签按状态分组：新动态、进行中、已合并、已关闭、全部，有状态没确认的才出现「待确认」，每组带数量；有新动态时打开就在「新动态」，「全部」里按状态分小标题。可以按最近提到、最近动态、编号或仓库排序，再点一次反过来；分组和排序记在这台设备上。搜索在所有分组里找，写明每条的状态。每条第一行是编号、标题、类型、状态和「跳转」，第二行是仓库和可以点过去的来源对话，下面是「当时的问题」和「说明」。一次列 100 条，几百条也不卡。
+
+界面里不再写介绍和用法：PR 页签上方的长段说明、收藏和设置里的介绍、对话列表下面的按键说明、胶囊卡片里「总览页在哪」那一行都去掉了，设置的名字只说它做什么；PR 页签只在正在扫描、有对话读不出来或 gh 不可用时才多一行说明。这些都写在 README 里。
+
+另外两处：含有 PR 或 Issue 编号的标签（如 shop-web #42）一律不显示，手动设的照常；子对话的「请求」只显示问题本身，插件给子对话第一条消息加的背景和「请在这个子对话里处理…」两行不再算进去。
+
+The hover card is now a glance. On top are the title and one state line: one word for how the conversation is doing (failed, needs you, running, summarizing, done, paused or idle; when several hold, only the one that matters most), then reached/total and how long ago. Below are a 2-pixel progress rail and four rows: Now (the current milestone and the task in progress), Next (the next planned milestone), Last (the latest milestone reached, and when) and Asked (your latest request). Unseen news on a PR or issue shows the two newest pieces with Got it. Milestones, child conversations and PRs and issues sit in one row and open in place in the card, one at a time. The foot holds + Child, ↻ Summarize and at most two tags. While the data loads, the card shows empty rows of the same height, so nothing jumps when it arrives; a failure is said in your language, with the raw error in a tooltip.
+
+The look is now terminal-like: monospace for structure (labels, counts, ids, times, states and keys), with titles and sentences in the system font; one highlight color, and green, amber, red and purple only for states; hairlines instead of cards and pills, glyphs instead of icons and emoji. There is one set of colors for light and one for dark, and every text color reads at 4.5:1 or better on its background. With reduced motion set, the dot matrix beside a running state stands still.
+
+The 🔔 on a sidebar row is now a 6-pixel square in the highlight color to the left of the row's icon, and 🔔 N at the top of the sidebar is now ■ N; when they show and when they go is unchanged. The progress pill ◆ 2/4 drawn over the hovered row is gone: it covered the title, crowded the host's own row buttons and repeated the card's progress. On the host's rows the extension now draws only that square.
+
+The capsule (off by default) is one line: the state, the title, what it is doing now and the progress, with ■ N in front while there is news. Selecting it opens the same content as the hover card, and nothing is edited in the capsule any more: titles, tags, milestones and tasks are edited on the overview.
+
+Tags are now at most two shared facets: the project or repository (such as shop-web) or the kind of work (such as bugfix or docs). The card, the overview and the agent's context show only tags that another conversation shares too, that the title does not already say and that are neither a PR or issue number nor a version, the most shared first, two at most; tags you set by hand always show. Existing data is not rewritten, and no model is called to clean up old tags: a one-off tag simply stops showing, still finds its conversation in a search, and stays in the tag editor's full list.
+
+One thing is new in what goes to the model when it summarizes: so that it reuses a tag instead of inventing a near-duplicate, it gets up to 30 of the most shared tags of other conversations. Only conversations that the settings send to the same model anyway contribute, so no tag goes to a provider that does not already get its conversation; PR and issue numbers and versions are left out, and secrets are masked first, as in the rest of the text. Milestone titles of new summaries are shorter: at most 16 Chinese characters or 8 English words, saying the outcome, without a version number unless the milestone is a release, and without status notes in brackets. Existing milestones are not rewritten.
+
+The overview now starts with Needs you: conversations whose last turn failed, that wait for your answer, that have unseen news on their PRs and issues, or that have open spin-offs, one row each with the reason and how long ago, eight at first. The list below has one dense row per conversation: a state glyph, the title, what it is doing now, reached/total, a 2-pixel bar and the age. It works from the keyboard: j/k or the arrow keys move, Enter expands, o opens the conversation, / goes to search and Esc collapses; the keys do nothing while a field has the focus. The header no longer shows the name Second Brain (the host's tab already does); the search field takes the whole row.
+
+Two states are new. When codexhost says a conversation's last turn failed, the card, the capsule and the overview put it first as ✗ Failed, and Needs you lists it as Last turn failed until the conversation runs again; a turn you interrupted is not a failure. Codex Desktop's thread tree cannot tell a failed turn from an idle one, so with Desktop open the extension now also reads codexhost's list of recently updated conversations, as it does on the Web, at most every 20 seconds. A summary the backend starts by itself (after a reply, or while summarizing older conversations) used to be invisible; the snapshot now names the conversations being summarized, and the card and the overview rows say Summarizing for them, as for a summary you asked for.
+
+Also fixed: the note codexhost writes into a parent conversation when a child stops ("[codexhost thread watch] …") used to be taken for your latest request and shown in the card's Asked line. It no longer counts as a request; the card keeps what you last said yourself.
+
+The background is calmer, and can be frosted glass. Light is no longer pure white: solid, the card and the page are an off-white such as #f4f4f1, hovered rows and hairlines follow, and the light waiting color and the cyan highlight were darkened just enough to keep 4.5:1 on every background. Frosted background, on by default, has the overview paint no background of its own and take the host's own page instead (with its wallpaper, when the host has one), its fills and hairlines made from the text color; the hover card, the capsule and its popover, the ■ N list and the ★ Save button are frosted glass (the background at 82% in light and 92% in dark, blurred behind, so that text still reads at 7:1 with black or white behind). Turned off, where the system asks for less transparency, or where the browser cannot blur, everything is solid.
+
+The highlight color can be chosen: cyan (the default), blue, ink or amber, with the swatches under Look in the overview's Settings or in codexhost's settings of the extension; the card, the squares in the sidebar, the capsule, ★ Save and the overview follow at once. Everything highlighted takes that one color: field labels, the current milestone after Now, the running state and its dot matrix, PR/Issue lit, the news square and ■ N, links and actions (+ Child, ↻ Summarize, Go and the like), the active tab and the cursor; progress bars take the same hue's fill. Ink highlights in violet and fills bars in ink. Waiting, done, failed and merged keep their own colors.
+
+Labels read as labels: Now, Next, Last, Asked, From, Linked and Origin on the card, Last request, Asked then, Note and From in an expanded row and on the PRs tab, and the headings of groups and sections are set in monospace in the highlight color, what they label in the text color, and grey is kept for times, counts, ids and repository names. The card's title and each row take two lines at most; a row still cut opens in full in place when selected, and closes again; a tooltip shows only for text that is really cut, never over the card. The foot's + Child and ↻ Summarize never wrap at any width; the tags take what room is left, cut as a whole, and leave when it is too narrow. On the overview, a title or what a row is doing gets a tooltip only while it is cut.
+
+While a PR or issue has unseen news, PR/Issue N on the card is in the highlight with a small square before it, and opened, that one says what happened, how long ago, with Got it; the PR and issue heading of an expanded row and the count of the PRs tab do the same. A PR or issue closed or reopened by someone else is now news too, like a merge whoever did it (a bot too); the close a merge makes is not a second piece, and your own actions never count; the card, the list and the overview say Closed and Reopened.
+
+The PRs and issues tab sorts them into groups with their counts: News, Open, Merged, Closed, All, and Unconfirmed while some have no state yet; it opens on News when there is any, and All has a heading per state. It orders by last mention, last activity, number or repository, and selecting the order again turns it around; the group and the order are kept on this device. A search looks in every group and says each hit's state. Each item's first line is its number, title, kind, state and Go; the second its repository and the conversation it came from, which takes you there; then what was asked and its note. A hundred are listed at a time; hundreds stay quick.
+
+The interface no longer explains itself: the long paragraph on top of the PRs tab, the introductions of Favorites and Settings, the line of keys under the list and the capsule card's line on where the overview is are gone, and a setting's name says what it does; the PRs tab adds a line only while it is reading conversations, could not read some, or cannot reach GitHub through gh. The README says all that.
+
+Two more: a tag that carries a PR or issue number never shows (one you set by hand still does), and a child conversation's Asked shows the problem alone, without the background and "please handle…" lines the extension puts in its first message.
+
 ## 0.10.6
 
 修复了侧栏悬停卡里新关联的 GitHub Issue 状态留白的问题。卡片会优先查询缺少状态的条目，一旦取得结果就显示「进行中」或「已关闭」。如果 GitHub 暂时没有返回状态，卡片会显示「状态待确认」，稍后自动更新。
