@@ -22,6 +22,7 @@ import {
   emptyIndex,
   firstRequestOf,
   folderName,
+  projectFolder,
   markSeen,
   markSeenForThread,
   maskIndexText,
@@ -572,10 +573,8 @@ export async function activate(ctx: BackendContext, options: BackendOptions = {}
       // Which project each conversation belongs to, for the overview's "by project" grouping.
       const workspaces: Record<string, string> = {};
       for (const threadId of new Set([...Object.keys(state.conversations), ...Object.keys(state.prompts)])) {
-        const cwd = index.threads[threadId]?.cwd;
-        const name = cwd ? folderName(cwd) : "";
-        // A folder codexhost made for one conversation ("thread-<id>") is no project.
-        if (name && !/^thread-[0-9a-f]{8}-/iu.test(name)) workspaces[threadId] = name;
+        const name = projectFolder(own(index.threads, threadId)?.cwd);
+        if (name) workspaces[threadId] = name;
       }
       // All of it when it fits in one answer; else outlines of the conversations least needed in full.
       return fitSnapshot({
@@ -624,6 +623,9 @@ export async function activate(ctx: BackendContext, options: BackendOptions = {}
         ...(made.related ? { related: linked(made.related) } : {}),
         ...(hostId ? { host: remote.view(hostId) } : {}),
       };
+      // The folder it works in, which its row in the Recent list does not say.
+      const workspace = projectFolder(own(index.threads, threadId)?.cwd);
+      if (workspace) view.workspace = workspace;
       // Fill in what is missing for the next look: live states and delegated children.
       void threads.refresh([threadId, ...view.children.map((child) => child.threadId), ...(view.parent ? [view.parent.threadId] : [])]);
       void threads.lookupChildren(threadId).then((changed) => {

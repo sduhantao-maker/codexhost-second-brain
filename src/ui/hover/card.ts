@@ -1,7 +1,7 @@
 /**
  * The hover card's content, built from a ConversationView, top to bottom: the title; one mono meta
- * line with the merged state, the progress and the age (and the computer, for a conversation on
- * another one); a 2 px progress rail; the glance (now, next, last, asked); unseen PR and issue
+ * line with the merged state, the progress and the age; the folder the conversation works in (and
+ * the computer, for a conversation on another one); a 2 px progress rail; the glance (now, next, last, asked); unseen PR and issue
  * news; spin-offs with their actions; a disclosure row that opens the milestones, the child
  * conversations or the PRs and issues in place, one at a time; and a footer to open a child
  * conversation or summarize again, with at most two tags. See
@@ -240,6 +240,10 @@ function head(view: ConversationView, ctx: CardContext): HTMLElement {
     // Two lines at most; a longer title opens in full in place (fitCard), never in a tooltip over the card.
     h("div", { class: "title" }, clipped(ctx, "title", t.titleLabel, [h("span", { class: "title-text", text: view.title })])),
     h("div", { class: "meta" }, ...meta),
+    // The folder it works in, as the sidebar groups it: a row in the Recent list does not say.
+    view.workspace
+      ? h("div", { class: "folder", title: t.folder(view.workspace) }, h("span", { class: "folder-label", text: t.folderLabel }), h("span", { class: "folder-text", text: view.workspace }))
+      : null,
     view.host
       ? h("div", { class: "host", attrs: { "data-state": view.host.state } }, h("span", { class: "host-text", text: t.host(view.host.name, view.host.state) }))
       : null,
@@ -380,8 +384,11 @@ export function fitCard(card: HTMLElement, ctx: Pick<CardContext, "h" | "t" | "a
   if (!tags || !foot || !(foot.clientWidth > 0)) return;
   tags.hidden = false;
   tags.removeAttribute("title");
+  // Cut, they show their whole list on hover; cut to less than about six characters, they leave.
+  // Tags that fit in full stay, however short.
+  if (tags.scrollWidth <= tags.clientWidth + 1) return;
   if (tags.clientWidth < TAGS_MIN_WIDTH) tags.hidden = true;
-  else if (tags.scrollWidth > tags.clientWidth + 1) tags.title = tags.dataset.full ?? tags.textContent ?? "";
+  else tags.title = tags.dataset.full ?? tags.textContent ?? "";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -836,7 +843,9 @@ function attachmentRow(file: PendingFile, ctx: CardContext): HTMLElement {
  */
 function footer(view: ConversationView, ctx: CardContext): HTMLElement {
   const { h, t, now } = ctx;
-  const tags = (view.shownTags ?? []).slice(0, TAGS_SHOWN);
+  // The folder line already names the folder; a tag that only says it again is left out.
+  const folder = view.workspace?.toLowerCase();
+  const tags = (view.shownTags ?? []).filter((tag) => tag.toLowerCase() !== folder).slice(0, TAGS_SHOWN);
   const last = view.summary ? `${t.summarized(t.time(view.summary.at, now))} · ${view.summary.model}` : undefined;
   const tip = [view.draft ? t.summarizeNow : t.resummarize, ...(last ? [last] : [])].join("\n");
   const list = tags.map((tag) => `#${tag}`).join(" ");

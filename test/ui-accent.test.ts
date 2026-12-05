@@ -55,6 +55,7 @@ function liveView(): ConversationView {
     threadStatus: "running",
     refs: [{ ...ref42, activity: { at: NOW - 60_000, reason: "comment", unseen: true } }],
     spinoffs: [{ id: "s1", text: "注册页也有同样的错位", at: NOW - 120_000, state: "open" }],
+    workspace: "shop-web",
   };
 }
 
@@ -96,6 +97,7 @@ describe("the highlight on the hover card and beside the sidebar", () => {
     const colored: Array<[string, Element]> = [
       ...[...card.querySelectorAll(".glance dt")].map((label) => [`label ${label.textContent}`, label] as [string, Element]),
       ["the current milestone after 现在", one('[data-role="now"] .now-title')],
+      ["the folder label", one(".folder-label")],
       ["the running state", one('.state[data-state="running"]')],
       ["the running state's word", one('.state[data-state="running"] .word')],
       ['"PR/Issue N" lit', one('button.disclose[data-disclose="refs"][data-news]')],
@@ -107,6 +109,8 @@ describe("the highlight on the hover card and beside the sidebar", () => {
     ];
     expect(colored.filter(([what]) => what.startsWith("label ")).length).toBeGreaterThanOrEqual(3);
     for (const [what, element] of colored) expect(resolved(element, "color"), `${accent} ${scheme}: ${what}`).toBe(highlight);
+    // The folder's name is no highlight: it takes the text colour, as what a glance label labels.
+    expect(resolved(one(".folder-text"), "color"), `${accent} ${scheme}: the folder name`).toBe(resolved(one('[data-role="next"] + dd, dd[data-role="next"]'), "color"));
     const filled: Array<[string, Element]> = [
       ['the square of "PR/Issue N" lit', one("button.disclose[data-news] .pix")],
       ["the news band's square", one(".news .pix")],

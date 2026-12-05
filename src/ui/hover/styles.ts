@@ -92,6 +92,7 @@ export const CARD_CSS = `
 }
 
 .card .meta,
+.card .folder,
 .card .host {
   display: flex;
   flex-wrap: wrap;
@@ -102,6 +103,7 @@ export const CARD_CSS = `
   font: 11.5px/1.5 var(--sb-mono);
 }
 
+.card .folder,
 .card .host {
   margin-top: 1px;
 }
@@ -213,6 +215,17 @@ export const CARD_CSS = `
   color: var(--sb-danger);
 }
 
+/* The folder line: its label in the highlight, as the glance labels; the name in the text colour. */
+.card .folder-label {
+  flex: none;
+  color: var(--sb-accent);
+}
+
+.card .folder-text {
+  color: var(--sb-fg);
+}
+
+.card .folder-text,
 .card .host-text {
   min-width: 0;
   overflow: hidden;

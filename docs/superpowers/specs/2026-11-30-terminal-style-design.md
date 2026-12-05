@@ -143,6 +143,13 @@ Width 340 px. From the top (see panel A of the mock):
    `✕ 读取失败 / Could not load` instead (state `error`). Progress is `reached/total`; age is the
    last change. "Summarized by a model N minutes ago" moves into the tooltip of the summarize action.
    A remote conversation adds its host and connection state here.
+   Under it, the folder the conversation works in, as the sidebar groups it: the label `文件夹 /
+   Folder` in the highlight like the glance labels, then the name in the text colour (mono; the
+   tooltip says `文件夹：shop-web / Folder: shop-web`). The user chose this among six mockups (own
+   line with a trailing slash, label, end of the meta line, breadcrumb above the title, a glance
+   row, the footer). A row in the Recent or Pinned list does
+   not say which folder it belongs to (0.11.1). None when the folder is unknown or is one codexhost
+   made for that conversation alone (`thread-…`); a footer tag that only repeats it is left out.
 3. **Progress rail**, 2 px, accent fill; hidden when there are no milestones.
 4. **The glance**, a two-column list with fixed mono labels in the highlight:
    - 现在 / Now: the current milestone (bold, in the highlight); when it has a task in progress,

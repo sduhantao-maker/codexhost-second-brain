@@ -18,7 +18,7 @@ import type { ConversationView } from "../src/core/conversation-view.js";
 import { DEFAULT_SETTINGS } from "../src/core/model.js";
 import { emptyIndex } from "../src/core/refs.js";
 import type { SnapshotResultV2 } from "../src/core/rpc.js";
-import { readIndex, refsPaths } from "../src/node/refs-store.js";
+import { readIndex, refsPaths, updateIndex } from "../src/node/refs-store.js";
 import { readState, storePaths } from "../src/node/store.js";
 
 const HOST = "remote-peer:0d1e2f3a-aaaa-4bbb-8ccc-000000000001";
@@ -140,6 +140,23 @@ describe("a conversation on another computer, through the backend", () => {
       expect(snapshot.hosts).toEqual({ [REMOTE]: HOST });
       const localSnapshot = (await call("snapshot", { client: "window-local-2", focus: { threadId: LOCAL, surface: "web" } })) as SnapshotResultV2;
       expect(localSnapshot.hosts?.[LOCAL]).toBeUndefined();
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("names the folder a conversation works in, as the sidebar groups it, local or on another computer; none for a folder codexhost made for one conversation", async () => {
+    const OTHER = "019b0004-aaaa-7bbb-8ccc-00000000000d";
+    await updateIndex(refsPaths(path.join(root, "host-extension-data", "second-brain")), (index) => {
+      index.threads[LOCAL] = { turns: 1, updatedAt: "v1", scannedAt: 1, cwd: "/work/projects/shop-web" };
+      index.threads[REMOTE] = { turns: 1, updatedAt: "v1", scannedAt: 1, cwd: "/srv/remote/deploy", hostId: HOST };
+      index.threads[OTHER] = { turns: 1, updatedAt: "v1", scannedAt: 1, cwd: `/tmp/thread-${OTHER}` };
+    });
+    const { call, dispose } = await start();
+    try {
+      expect(((await call("conversation", { threadId: LOCAL })) as ConversationView).workspace).toBe("shop-web");
+      expect(((await call("conversation", { threadId: REMOTE, hostId: HOST })) as ConversationView).workspace).toBe("deploy");
+      expect(((await call("conversation", { threadId: OTHER })) as ConversationView).workspace).toBeUndefined();
     } finally {
       await dispose();
     }

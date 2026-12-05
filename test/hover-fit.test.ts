@@ -94,6 +94,15 @@ describe("the footer", () => {
     expect([tags().hidden, tags().title]).toEqual([false, ""]);
   });
 
+  it("keeps one short tag that fits in full, though it is narrower than six characters", () => {
+    const { card, ctx } = render(withTags(["修复"]));
+    const tags = () => card.querySelector<HTMLElement>(".foot .tags")!;
+    // "#修复" takes 30 px and has all of it: nothing is cut, so nothing is left out.
+    layout((element) => (element.classList.contains("foot") ? { clientWidth: 312 } : element.classList.contains("tags") ? { clientWidth: 30, scrollWidth: 30 } : {}));
+    fitCard(card, ctx);
+    expect([tags().hidden, tags().title]).toEqual([false, ""]);
+  });
+
   it("measures nothing where nothing is laid out", () => {
     const { card, ctx } = render(withTags(["shop-web"]));
     fitCard(card, ctx);

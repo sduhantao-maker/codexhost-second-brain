@@ -1468,6 +1468,10 @@ function firstRequestOf(record) {
 function folderName(cwd) {
   return cwd.split(/[\\/]+/u).filter(Boolean).at(-1) ?? "";
 }
+function projectFolder(cwd) {
+  const name = cwd ? folderName(cwd) : "";
+  return name && !/^thread-[0-9a-f]{8}-/iu.test(name) ? name : void 0;
+}
 function maskIndexText(index) {
   let requests = 0;
   let firstPrompts = 0;
@@ -5999,7 +6003,7 @@ var OLD_FOLDER_EVERY_MS = 3e4;
 function homeAsTilde(file, home = os4.homedir()) {
   return home && (file === home || file.startsWith(`${home}${path17.sep}`)) ? `~${file.slice(home.length)}` : file;
 }
-var VERSION2 = true ? "0.11.0" : "dev";
+var VERSION2 = true ? "0.11.1" : "dev";
 var isRecord18 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var own3 = (record, key) => Object.hasOwn(record, key) ? record[key] : void 0;
 var contentKey = (value) => createHash("sha1").update(JSON.stringify(value)).digest("base64url").slice(0, 16);
@@ -6331,9 +6335,8 @@ async function activate(ctx, options = {}) {
       const news = alerts(index).slice(0, ALERTS_SHOWN).map((ref) => viewRef(index, ref));
       const workspaces = {};
       for (const threadId of /* @__PURE__ */ new Set([...Object.keys(state.conversations), ...Object.keys(state.prompts)])) {
-        const cwd = index.threads[threadId]?.cwd;
-        const name = cwd ? folderName(cwd) : "";
-        if (name && !/^thread-[0-9a-f]{8}-/iu.test(name)) workspaces[threadId] = name;
+        const name = projectFolder(own3(index.threads, threadId)?.cwd);
+        if (name) workspaces[threadId] = name;
       }
       return fitSnapshot({
         version,
@@ -6376,6 +6379,8 @@ async function activate(ctx, options = {}) {
         ...made.related ? { related: linked(made.related) } : {},
         ...hostId ? { host: remote.view(hostId) } : {}
       };
+      const workspace = projectFolder(own3(index.threads, threadId)?.cwd);
+      if (workspace) view.workspace = workspace;
       void threads.refresh([threadId, ...view.children.map((child) => child.threadId), ...view.parent ? [view.parent.threadId] : []]);
       void threads.lookupChildren(threadId).then((changed) => {
         if (changed) maintainSoon();

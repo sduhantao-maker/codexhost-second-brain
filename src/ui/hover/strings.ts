@@ -120,6 +120,10 @@ export interface HoverStrings {
   tooMuch(limit: string): string;
   /** The computer a conversation on another computer runs on: its name and how it is doing, as codexhost's own preview says it. */
   host(name: string | undefined, state: HostState): string;
+  /** The folder line's label, in the highlight like the glance labels. */
+  folderLabel: string;
+  /** The tooltip of the folder line: the folder the conversation works in. */
+  folder(name: string): string;
   /** Why no files go along with a child of a conversation on another computer. */
   remoteFiles: string;
   /** "8 分钟前" for the meta line and tooltips. */
@@ -267,6 +271,8 @@ const zh: HoverStrings = {
   tooMany: (count) => `最多附带 ${count} 个文件`,
   tooMuch: (limit) => `附件合计不能超过 ${limit}`,
   host: (name, state) => `${name ?? "另一台电脑"} · ${HOST_STATES_ZH[state]}`,
+  folderLabel: "文件夹",
+  folder: (name) => `文件夹：${name}`,
   remoteFiles: "这个对话在另一台电脑上，子对话不能附带本机的文件",
   time: (at, now) => relative(at, now, "zh-CN"),
   ago: (at, now) => short(at, now, "zh-CN"),
@@ -348,6 +354,8 @@ const en: HoverStrings = {
   tooMany: (count) => `At most ${count} files`,
   tooMuch: (limit) => `Attachments may add up to ${limit} at most`,
   host: (name, state) => `${name ?? "Another computer"} · ${HOST_STATES_EN[state]}`,
+  folderLabel: "Folder",
+  folder: (name) => `Folder: ${name}`,
   remoteFiles: "This conversation is on another computer: no files from this one can go along",
   time: (at, now) => relative(at, now, "en"),
   ago: (at, now) => short(at, now, "en"),

@@ -80,6 +80,11 @@ export interface ConversationView {
    * it is doing, as codexhost says. The backend adds it; views made from a snapshot have none.
    */
   host?: HostView;
+  /**
+   * The folder the conversation works in, as the sidebar groups it (`projectFolder`): the card
+   * names it, since a row in the Recent list does not. The backend adds it.
+   */
+  workspace?: string;
 }
 
 /** Facts a draft is made from, gathered by the backend from codexhost and the link index. */

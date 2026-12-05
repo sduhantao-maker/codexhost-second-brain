@@ -1,5 +1,11 @@
 # 更新记录 / Changelog
 
+## 0.11.1
+
+悬停卡片在状态行下面写出这个对话所在的文件夹，例如「文件夹 shop-web」，和侧栏的分组一致；「文件夹」和「现在」「接着」等标签一样用强调色，名字用正文颜色。以前在侧栏的「最近」或「置顶」里看不出一个对话属于哪个文件夹，现在卡片上直接写着。codexhost 只为这一个对话建的文件夹（`thread-…`）不算项目，不显示；远程主机上的对话也写出它在那台电脑上的文件夹。页脚的标签和文件夹同名时不再重复显示。另外修了一处：页脚只有一个很短的标签（例如 `#修复`）时，以前会被当成「放不下」而隐藏，现在放得下就照常显示。
+
+The hover card names the folder the conversation works in, under the state line, such as “Folder shop-web”, as the sidebar groups it; the label takes the highlight like Now and Next, the name the text colour. A conversation in the sidebar's Recent or Pinned list did not say which folder it belongs to; now the card does. A folder codexhost made for that one conversation (`thread-…`) is no project and is not shown; a conversation on a remote host shows its folder on that computer. A footer tag that only repeats the folder is left out. Also fixed: a footer with a single short tag (such as `#修复`) used to hide it as if it did not fit; now a tag that fits shows.
+
 ## 0.11.0
 
 悬停卡片改成一眼就能看清的样子。最上面是标题和一行状态：一个词说明这个对话现在怎样（失败、等你处理、运行中、凝练中、已完成、已暂停、空闲，几种同时成立时只说最要紧的一个），后面是已达成/总数和多久以前；下面是一条 2 像素的进度条，再下面四行：现在（当前里程碑和正在做的支线任务）、接着（下一个计划的里程碑）、刚才（最近达成的里程碑和时间）、请求（你最近一次的请求）。PR 或 Issue 有未看的新动态时，显示最新的两条和「知道了」。里程碑、子对话、PR 与 Issue 收在一行里，点哪个就在卡片里原地展开哪个，一次一个。卡片底部是「+ 子对话」「↻ 凝练」和最多两个标签。数据还没到时先画同样高度的空行，到了也不跳动；读取失败时用你的语言说明，原始错误放在提示里。

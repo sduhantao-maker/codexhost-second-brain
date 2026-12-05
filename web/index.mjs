@@ -293,6 +293,8 @@ function head(view, ctx) {
     // Two lines at most; a longer title opens in full in place (fitCard), never in a tooltip over the card.
     h("div", { class: "title" }, clipped(ctx, "title", t.titleLabel, [h("span", { class: "title-text", text: view.title })])),
     h("div", { class: "meta" }, ...meta),
+    // The folder it works in, as the sidebar groups it: a row in the Recent list does not say.
+    view.workspace ? h("div", { class: "folder", title: t.folder(view.workspace) }, h("span", { class: "folder-label", text: t.folderLabel }), h("span", { class: "folder-text", text: view.workspace })) : null,
     view.host ? h("div", { class: "host", attrs: { "data-state": view.host.state } }, h("span", { class: "host-text", text: t.host(view.host.name, view.host.state) })) : null
   );
 }
@@ -403,8 +405,9 @@ function fitCard(card, ctx) {
   if (!tags || !foot || !(foot.clientWidth > 0)) return;
   tags.hidden = false;
   tags.removeAttribute("title");
+  if (tags.scrollWidth <= tags.clientWidth + 1) return;
   if (tags.clientWidth < TAGS_MIN_WIDTH) tags.hidden = true;
-  else if (tags.scrollWidth > tags.clientWidth + 1) tags.title = tags.dataset.full ?? tags.textContent ?? "";
+  else tags.title = tags.dataset.full ?? tags.textContent ?? "";
 }
 function band(view, ctx) {
   const { h, t } = ctx;
@@ -784,7 +787,8 @@ function attachmentRow(file, ctx) {
 }
 function footer(view, ctx) {
   const { h, t, now } = ctx;
-  const tags = (view.shownTags ?? []).slice(0, TAGS_SHOWN);
+  const folder = view.workspace?.toLowerCase();
+  const tags = (view.shownTags ?? []).filter((tag) => tag.toLowerCase() !== folder).slice(0, TAGS_SHOWN);
   const last = view.summary ? `${t.summarized(t.time(view.summary.at, now))} \xB7 ${view.summary.model}` : void 0;
   const tip = [view.draft ? t.summarizeNow : t.resummarize, ...last ? [last] : []].join("\n");
   const list = tags.map((tag) => `#${tag}`).join(" ");
@@ -1110,6 +1114,8 @@ var zh2 = {
   tooMany: (count) => `\u6700\u591A\u9644\u5E26 ${count} \u4E2A\u6587\u4EF6`,
   tooMuch: (limit) => `\u9644\u4EF6\u5408\u8BA1\u4E0D\u80FD\u8D85\u8FC7 ${limit}`,
   host: (name, state) => `${name ?? "\u53E6\u4E00\u53F0\u7535\u8111"} \xB7 ${HOST_STATES_ZH[state]}`,
+  folderLabel: "\u6587\u4EF6\u5939",
+  folder: (name) => `\u6587\u4EF6\u5939\uFF1A${name}`,
   remoteFiles: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u53E6\u4E00\u53F0\u7535\u8111\u4E0A\uFF0C\u5B50\u5BF9\u8BDD\u4E0D\u80FD\u9644\u5E26\u672C\u673A\u7684\u6587\u4EF6",
   time: (at, now) => relative(at, now, "zh-CN"),
   ago: (at, now) => short(at, now, "zh-CN"),
@@ -1190,6 +1196,8 @@ var en2 = {
   tooMany: (count) => `At most ${count} files`,
   tooMuch: (limit) => `Attachments may add up to ${limit} at most`,
   host: (name, state) => `${name ?? "Another computer"} \xB7 ${HOST_STATES_EN[state]}`,
+  folderLabel: "Folder",
+  folder: (name) => `Folder: ${name}`,
   remoteFiles: "This conversation is on another computer: no files from this one can go along",
   time: (at, now) => relative(at, now, "en"),
   ago: (at, now) => short(at, now, "en"),
@@ -2016,6 +2024,7 @@ var CARD_CSS = `
 }
 
 .card .meta,
+.card .folder,
 .card .host {
   display: flex;
   flex-wrap: wrap;
@@ -2026,6 +2035,7 @@ var CARD_CSS = `
   font: 11.5px/1.5 var(--sb-mono);
 }
 
+.card .folder,
 .card .host {
   margin-top: 1px;
 }
@@ -2137,6 +2147,17 @@ var CARD_CSS = `
   color: var(--sb-danger);
 }
 
+/* The folder line: its label in the highlight, as the glance labels; the name in the text colour. */
+.card .folder-label {
+  flex: none;
+  color: var(--sb-accent);
+}
+
+.card .folder-text {
+  color: var(--sb-fg);
+}
+
+.card .folder-text,
 .card .host-text {
   min-width: 0;
   overflow: hidden;

@@ -2450,7 +2450,7 @@ function commandPath(dataDir, platform = process.platform) {
 }
 
 // src/cli/main.ts
-var VERSION2 = true ? "0.11.0" : "dev";
+var VERSION2 = true ? "0.11.1" : "dev";
 var VALUE_FLAGS = {
   "--thread": "thread",
   "--data-dir": "dataDir",

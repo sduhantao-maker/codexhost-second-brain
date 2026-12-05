@@ -372,6 +372,16 @@ export function folderName(cwd: string): string {
 }
 
 /**
+ * The folder a conversation works in, as the sidebar groups conversations: the last folder of its
+ * working directory, or undefined when there is none or it is a folder codexhost made for this one
+ * conversation alone ("thread-<id>"), which is no project.
+ */
+export function projectFolder(cwd: string | undefined): string | undefined {
+  const name = cwd ? folderName(cwd) : "";
+  return name && !/^thread-[0-9a-f]{8}-/iu.test(name) ? name : undefined;
+}
+
+/**
  * Masks secrets in what the index keeps of what users said: the request next to each mention of a
  * PR or issue, and each conversation's first request. They are masked when they are recorded now;
  * indexes written before that kept them as said. Returns how many of each changed.
