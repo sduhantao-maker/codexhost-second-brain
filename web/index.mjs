@@ -5152,13 +5152,21 @@ var SidebarHover = class {
   /**
    * A click that opens a conversation from its row while its square or its card's news showed (as
    * it was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks
-   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
+   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count. Nor does
+   * a click on a row of no size, which nobody can point at: another extension passing on a click on
+   * its copy of the row (the Sidebar Thread Tree in codexhost Web, judged on the copy already), or a
+   * script opening the conversation. Such a row's buttons cannot be told from the row itself.
    */
   #onRowClick(event) {
     const press = this.#press;
     this.#press = null;
     const recent = press && Date.now() - press.at < PRESS_MS ? press : null;
-    let hit = this.#rowAt(event.target);
+    const found = this.#rowAt(event.target);
+    if (found) {
+      const own = boxOf2(found.element);
+      if (own.width <= 0 || own.height <= 0) return;
+    }
+    let hit = found;
     if (!hit && recent && event.clientX >= recent.box.left && event.clientX <= recent.box.right && event.clientY >= recent.box.top && event.clientY <= recent.box.bottom)
       hit = { element: null, threadId: recent.threadId };
     if (!hit || hit.element && onRowControl(event.target, hit.element)) return;
@@ -5756,21 +5764,31 @@ function freeBand(container) {
 // src/web/adapter.ts
 var ROW_SELECTOR = '[data-row-key^="session:"], [data-row-key^="recent:"], [data-row-key^="linked:"]';
 var ROW_PREFIXES = ["session:", "recent:"];
+var COPY_KEY_ATTRIBUTE = "data-cxh-row-key";
+var COPY_PREFIXES = [...ROW_PREFIXES, "handoff:"];
+var SHOWN_ROW_SELECTOR = [ROW_SELECTOR, ...[...COPY_PREFIXES, "linked:"].map((prefix) => `[${COPY_KEY_ATTRIBUTE}^="${prefix}"]`)].join(", ");
+var ANY_ROW_SELECTOR = `[data-row-key], [${COPY_KEY_ATTRIBUTE}]`;
 var RIGHT_PANEL_ATTRIBUTE = "data-sidebar-right-session";
 var OPEN_EVENT = "codexhost-mainline:open-thread";
 var CHECK_DELAY_MS = 200;
 var SAFETY_CHECK_MS = 1500;
 var HOSTS_KEPT = 2e3;
-function rowSession(row) {
-  const key = row?.getAttribute("data-row-key");
+function keySession(key, row, prefixes) {
   if (!key) return void 0;
   if (key.startsWith("linked:")) {
     const group = row?.closest("[data-sidebar-group]")?.getAttribute("data-sidebar-group");
     const prefix2 = `linked:${group}:`;
     return group && key.startsWith(prefix2) ? parseWebSessionId(key.slice(prefix2.length)) : void 0;
   }
-  const prefix = ROW_PREFIXES.find((start) => key.startsWith(start));
+  const prefix = prefixes.find((start) => key.startsWith(start));
   return prefix ? parseWebSessionId(key.slice(prefix.length)) : void 0;
+}
+function rowSession(row) {
+  return keySession(row?.getAttribute("data-row-key"), row, ROW_PREFIXES);
+}
+function shownRowSession(row) {
+  if (!row || row.hasAttribute("data-row-key")) return rowSession(row);
+  return keySession(row.getAttribute(COPY_KEY_ATTRIBUTE), row, COPY_PREFIXES);
 }
 var rowFor = (doc, threadId, hostId) => {
   return [...doc.querySelectorAll(ROW_SELECTOR)].find((row) => {
@@ -5907,10 +5925,10 @@ function createWebAdapter(api, doc = document) {
       };
     },
     sidebar: () => doc.querySelector('[data-cx-region="sidebar"]'),
-    rowsFor: (threadId) => [...doc.querySelectorAll(ROW_SELECTOR)].filter((row) => rowSession(row)?.threadId === threadId),
+    rowsFor: (threadId) => [...doc.querySelectorAll(SHOWN_ROW_SELECTOR)].filter((row) => shownRowSession(row)?.threadId === threadId),
     rowAt(target) {
-      const row = target instanceof Element ? target.closest("[data-row-key]") : null;
-      const session = learn(rowSession(row));
+      const row = target instanceof Element ? target.closest(ANY_ROW_SELECTOR) : null;
+      const session = learn(shownRowSession(row));
       return row && session ? { element: row, threadId: session.threadId, ...session.hostId ? { hostId: session.hostId } : {} } : null;
     },
     // Called only while this surface's diagnostics are on (`diagnosticsOn` in the controller).

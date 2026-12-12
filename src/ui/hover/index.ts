@@ -461,13 +461,21 @@ class SidebarHover {
   /**
    * A click that opens a conversation from its row while its square or its card's news showed (as
    * it was when the row was pressed) marks the news of the PRs and issues it started as seen. Clicks
-   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count.
+   * on the row's own small buttons (pin, archive, a menu) do not open it, and do not count. Nor does
+   * a click on a row of no size, which nobody can point at: another extension passing on a click on
+   * its copy of the row (the Sidebar Thread Tree in codexhost Web, judged on the copy already), or a
+   * script opening the conversation. Such a row's buttons cannot be told from the row itself.
    */
   #onRowClick(event: MouseEvent): void {
     const press = this.#press;
     this.#press = null;
     const recent = press && Date.now() - press.at < PRESS_MS ? press : null;
-    let hit: { element: HTMLElement | null; threadId: string } | null = this.#rowAt(event.target);
+    const found = this.#rowAt(event.target);
+    if (found) {
+      const own = boxOf(found.element);
+      if (own.width <= 0 || own.height <= 0) return;
+    }
+    let hit: { element: HTMLElement | null; threadId: string } | null = found;
     // The host drew the row anew between the press and the click: where it was pressed tells.
     if (!hit && recent && event.clientX >= recent.box.left && event.clientX <= recent.box.right && event.clientY >= recent.box.top && event.clientY <= recent.box.bottom)
       hit = { element: null, threadId: recent.threadId };

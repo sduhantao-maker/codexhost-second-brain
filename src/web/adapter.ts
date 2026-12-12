@@ -5,6 +5,14 @@
  * conversation's session id is its Thread id; one on another computer (a remote host paired with
  * codexhost Web) has `web-remote:<base64url of JSON [hostId, threadId]>`, which parseWebSessionId
  * reads and checks. A row whose key does not decode to a conversation is ignored.
+ *
+ * The Sidebar Thread Tree extension shows some of these rows somewhere else than Web does: next to a
+ * context handoff, under a group chat. It hides Web's own row and shows a copy of it, which keeps
+ * Web's row key under COPY_KEY_ATTRIBUTE so that Web's own code skips it; a row it draws for a
+ * conversation Web lists nowhere has `handoff:<Thread id>` there. The pointer rests on those, never
+ * on the hidden rows, so the hover card and the news squares go by them too (rowAt, rowsFor). Which
+ * conversation is open, the links reported to the backend and the row a conversation is opened by
+ * stay with Web's own rows.
  */
 import { isRemoteHostId, parseWebSessionId, webSessionId, type WebSession } from "../core/hosts.js";
 import { isThreadId } from "../core/model.js";
@@ -16,6 +24,14 @@ import type { SurfaceAdapter } from "../ui/controller.js";
 /** All three row formats used by the Web sidebar for conversations. */
 export const ROW_SELECTOR = '[data-row-key^="session:"], [data-row-key^="recent:"], [data-row-key^="linked:"]';
 const ROW_PREFIXES = ["session:", "recent:"] as const;
+/** Where the Sidebar Thread Tree extension's copy of a row keeps Web's row key (its src/web/mirror.ts). */
+export const COPY_KEY_ATTRIBUTE = "data-cxh-row-key";
+/** A copy's key: Web's, or `handoff:<Thread id>` on a row drawn for a conversation Web lists nowhere. */
+const COPY_PREFIXES = [...ROW_PREFIXES, "handoff:"] as const;
+/** Rows of conversations as the sidebar shows them: Web's own, and the extension's copies and drawn rows. */
+const SHOWN_ROW_SELECTOR = [ROW_SELECTOR, ...[...COPY_PREFIXES, "linked:"].map((prefix) => `[${COPY_KEY_ATTRIBUTE}^="${prefix}"]`)].join(", ");
+/** Any row: what the pointer is on, whether it shows a conversation or not (a workspace, a section). */
+const ANY_ROW_SELECTOR = `[data-row-key], [${COPY_KEY_ATTRIBUTE}]`;
 const RIGHT_PANEL_ATTRIBUTE = "data-sidebar-right-session";
 export const OPEN_EVENT = "codexhost-mainline:open-thread";
 
@@ -24,9 +40,8 @@ const SAFETY_CHECK_MS = 1500;
 /** Conversations on other computers whose host the page remembers (the most recently seen). */
 const HOSTS_KEPT = 2000;
 
-/** The conversation a sidebar row shows; undefined for any other row (a workspace, a section), a draft, or a key that does not decode. */
-export function rowSession(row: Element | null | undefined): WebSession | undefined {
-  const key = row?.getAttribute("data-row-key");
+/** The conversation a row key names, `row` being where it is (a `linked:` key names its workspace's list). */
+function keySession(key: string | null | undefined, row: Element | null | undefined, prefixes: readonly string[]): WebSession | undefined {
   if (!key) return undefined;
   if (key.startsWith("linked:")) {
     // Workspace keys and remote session ids can both contain colons.
@@ -34,8 +49,22 @@ export function rowSession(row: Element | null | undefined): WebSession | undefi
     const prefix = `linked:${group}:`;
     return group && key.startsWith(prefix) ? parseWebSessionId(key.slice(prefix.length)) : undefined;
   }
-  const prefix = ROW_PREFIXES.find((start) => key.startsWith(start));
+  const prefix = prefixes.find((start) => key.startsWith(start));
   return prefix ? parseWebSessionId(key.slice(prefix.length)) : undefined;
+}
+
+/** The conversation a sidebar row shows; undefined for any other row (a workspace, a section), a draft, or a key that does not decode. */
+export function rowSession(row: Element | null | undefined): WebSession | undefined {
+  return keySession(row?.getAttribute("data-row-key"), row, ROW_PREFIXES);
+}
+
+/**
+ * The conversation a row in sight shows: one of Web's, or the Sidebar Thread Tree extension's copy
+ * of one or row drawn for one; undefined as rowSession says.
+ */
+export function shownRowSession(row: Element | null | undefined): WebSession | undefined {
+  if (!row || row.hasAttribute("data-row-key")) return rowSession(row);
+  return keySession(row.getAttribute(COPY_KEY_ATTRIBUTE), row, COPY_PREFIXES);
 }
 
 const rowFor = (doc: Document, threadId: string, hostId?: string) => {
@@ -204,10 +233,10 @@ export function createWebAdapter(api: WebApi, doc: Document = document): Surface
       };
     },
     sidebar: () => doc.querySelector('[data-cx-region="sidebar"]'),
-    rowsFor: (threadId) => [...doc.querySelectorAll<HTMLElement>(ROW_SELECTOR)].filter((row) => rowSession(row)?.threadId === threadId),
+    rowsFor: (threadId) => [...doc.querySelectorAll<HTMLElement>(SHOWN_ROW_SELECTOR)].filter((row) => shownRowSession(row)?.threadId === threadId),
     rowAt(target) {
-      const row = target instanceof Element ? target.closest<HTMLElement>("[data-row-key]") : null;
-      const session = learn(rowSession(row));
+      const row = target instanceof Element ? target.closest<HTMLElement>(ANY_ROW_SELECTOR) : null;
+      const session = learn(shownRowSession(row));
       return row && session ? { element: row, threadId: session.threadId, ...(session.hostId ? { hostId: session.hostId } : {}) } : null;
     },
     // Called only while this surface's diagnostics are on (`diagnosticsOn` in the controller).
