@@ -11,11 +11,13 @@ const HOME = "C:\\Users\\dev";
 const WIN_ENV = { APPDATA: `${HOME}\\AppData\\Roaming`, LOCALAPPDATA: `${HOME}\\AppData\\Local`, PATH: "D:\\tools\\codex;C:\\Windows\\System32" };
 
 describe("where claude and codex are looked for", () => {
-  it("finds codex.exe where OpenAI's Windows installer puts it, before the npm shim", () => {
-    const list = executableCandidates("codex", "win32", WIN_ENV, HOME);
-    const standalone = `${HOME}\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe`;
-    expect(list).toContain(standalone);
-    expect(list.indexOf(standalone)).toBeLessThan(list.indexOf(`${HOME}\\AppData\\Roaming\\npm\\codex.cmd`));
+  it("keeps local bin, standalone Codex and npm in order when Windows app data is redirected", () => {
+    const env = { ...WIN_ENV, LOCALAPPDATA: "D:\\Local Data", APPDATA: "E:\\Roaming Data" };
+    expect(executableCandidates("codex", "win32", env, HOME).slice(0, 3)).toEqual([
+      `${HOME}\\.local\\bin\\codex.exe`,
+      "D:\\Local Data\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+      "E:\\Roaming Data\\npm\\codex.cmd",
+    ]);
   });
 
   it("takes the local app data folder from the home when the variable is missing", () => {
