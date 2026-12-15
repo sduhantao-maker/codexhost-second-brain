@@ -5,7 +5,7 @@
     "en": "Second Brain",
     "zh-CN": "第二大脑"
   },
-  "version": "0.11.1",
+  "version": "0.11.2",
   "description": {
     "en": "Your attention is limited; get it back fast. Second Brain remembers what each conversation is doing, how far it got, and which replies are worth keeping: rest the pointer on a conversation in the sidebar for a glance at where it is and what comes next, and the overview starts with what needs you. A calm terminal look in four colors.",
     "zh-CN": "有限的注意力，迅速收回。记住每个对话在做什么、做到哪一步、哪段回复值得留下：鼠标停在侧栏的对话上，一眼看清它到了哪、接着做什么；总览页先列出需要你的事。终端风的外观，四种配色可选。"
