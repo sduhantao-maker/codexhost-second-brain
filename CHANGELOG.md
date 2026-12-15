@@ -2,9 +2,9 @@
 
 ## 未发布 / Unreleased
 
-修了 Windows 上找不到 Codex 的问题（issue #1）：用 OpenAI 的 Windows 独立安装脚本装的 Codex CLI，`codex.exe` 在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，插件以前只查 `~/.local/bin` 和 npm 的位置，凝练 Codex 对话时说找不到 codex。现在也查这个目录（排在 npm 版之前；`LOCALAPPDATA` 为空或缺失时按主目录下的 `AppData\Local` 查），并且在常见位置都没有时，再到 PATH 上的各个文件夹里找，所以装在自定义目录里的 Codex 和 Claude Code 也能找到。
+修了 Windows 上找不到 Codex 的问题（issue #1）：用 OpenAI 的 Windows 独立安装脚本装的 Codex CLI，`codex.exe` 在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，插件以前只查 `~/.local/bin` 和 npm 的位置，凝练 Codex 对话时说找不到 codex。现在也查这个目录（排在 npm 版之前；`LOCALAPPDATA` 为空或缺失时按主目录下的 `AppData\Local` 查），并且在常见位置都没有时，再到 PATH 上的各个文件夹里找，所以装在自定义目录里的 Codex 和 Claude Code 也能找到。感谢 @paiwoo 报告这个问题并提交修复（#1、#2）。
 
-Fixed Codex not being found on Windows (issue #1): with the Codex CLI from OpenAI's standalone Windows installer, `codex.exe` is in `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, but the extension looked only in `~/.local/bin` and npm's folder, so summarizing a Codex conversation said codex was not found. Now it looks there too (before the npm one; with `LOCALAPPDATA` empty or missing, under `AppData\Local` in the home folder), and when none of the usual places has it, in each folder on PATH, so Codex and Claude Code installed in a folder of their own are found as well.
+Fixed Codex not being found on Windows (issue #1): with the Codex CLI from OpenAI's standalone Windows installer, `codex.exe` is in `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, but the extension looked only in `~/.local/bin` and npm's folder, so summarizing a Codex conversation said codex was not found. Now it looks there too (before the npm one; with `LOCALAPPDATA` empty or missing, under `AppData\Local` in the home folder), and when none of the usual places has it, in each folder on PATH, so Codex and Claude Code installed in a folder of their own are found as well. Thanks to @paiwoo for reporting this and sending a fix (#1, #2).
 
 ## 0.11.1
 
