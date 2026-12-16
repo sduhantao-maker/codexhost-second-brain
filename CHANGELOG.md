@@ -1,5 +1,11 @@
 # 更新记录 / Changelog
 
+## 0.11.3
+
+修了 codexhost Web 侧栏里转接链上的对话不出悬停卡片的问题：现在鼠标停在转接前和转接后的这些对话行上也会照常显示悬停卡片，PR 与 Issue 新动态的小方块也画在这些行上；点这些行上的置顶、归档按钮不会把新动态标成已读。
+
+Fixed conversations in a handoff chain in the codexhost Web sidebar showing no hover card: resting the pointer on the rows before and after a handoff now shows the hover card as usual, and the small square for news on PRs and issues is drawn on those rows as well; selecting Pin or Archive on those rows does not mark the news as read.
+
 ## 0.11.2
 
 修了 Windows 上找不到 Codex 的问题（[issue #1](https://github.com/sduhantao-maker/codexhost-second-brain/issues/1)）：用 OpenAI 的 Windows 独立安装脚本装的 Codex CLI，`codex.exe` 在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，插件以前只查 `~/.local/bin` 和 npm 的位置，凝练 Codex 对话时说找不到 codex。现在也查这个目录（排在 npm 版之前；`LOCALAPPDATA` 为空或缺失时按主目录下的 `AppData\Local` 查），并且在常见位置都没有时，再到 PATH 上的各个文件夹里找，所以装在自定义目录里的 Codex 和 Claude Code 也能找到。感谢 [@paiwoo](https://github.com/paiwoo) 报告这个问题（[issue #1：Windows 下已安装独立版 Codex CLI，第二大脑仍提示找不到 codex](https://github.com/sduhantao-maker/codexhost-second-brain/issues/1)），并提交修复和更严格的测试（[PR #2](https://github.com/sduhantao-maker/codexhost-second-brain/pull/2)）。
