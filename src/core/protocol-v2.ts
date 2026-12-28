@@ -5,7 +5,9 @@
  * when something changed. `nextContext` decides which.
  */
 import type { ConversationView } from "./conversation-view.js";
+import type { FolderBrief } from "./folder-brief.js";
 import type { DriftPolicy, Locale } from "./model.js";
+import { maskSecrets } from "./redact.js";
 
 export interface ProtocolV2Options {
   cli: string;
@@ -19,6 +21,8 @@ const MILESTONES_SHOWN = 6;
 const TASKS_SHOWN = 6;
 /** Characters of the task in progress the status line keeps. */
 const STATUS_TASK_CHARS = 80;
+/** Characters of another conversation's title or milestone in the folder brief. */
+const BRIEF_CHARS = 60;
 
 const zh = {
   head: (title: string, tags: string[], status: string) => `【主线】本对话：「${title}」${tags.length ? ` ${tags.map((tag) => `#${tag}`).join(" ")}` : ""}${status ? `（${status}）` : ""}`,
@@ -38,6 +42,12 @@ const zh = {
   child: (title: string, status: string) => `「${title}」${status}`,
   threadStatus: { running: "运行中", waiting: "等你处理", failed: "上一轮失败", idle: "", unknown: "" } as Record<string, string>,
   parent: (title: string) => `来自父对话：「${title}」`,
+  folderNotes: (folder: string, line: string) => `同一文件夹「${folder}」里的接续文件：${line}`,
+  folderNote: (name: string, day: string) => `${name}（${day}）`,
+  folderConversations: (folder: string) => `同一文件夹「${folder}」里最近的对话：`,
+  folderConversation: (title: string, day: string, progress: string, id: string) => `- 「${title}」（${day}${progress ? `，${progress}` : ""}）编号 ${id}`,
+  folderRule: (notes: boolean, conversations: boolean) =>
+    `用户要接着做其中的事时，先${notes ? "读接续文件" : ""}${notes && conversations ? "，再" : ""}${conversations ? "运行 codexhost thread read <编号>（命令在 $CODEXHOST_CLI_PATH）看那个对话最后说到哪" : ""}；没提到就不用管。`,
   rules: (cli: string) => `约定（mainline 即 ${cli}，全部命令见 mainline --help）：`,
   title: '- 标题要具体：做什么 + 对象（不要写「修 bug」），用 mainline title "…" 精炼；标签 0–2 个，用别的对话也在用的分面（项目或仓库、工作类型），不用标题里的词、编号、版本号和状态词：mainline tags "a,b"。',
   plan: '- 里程碑是阶段性成果：mainline plan "阶段1|阶段2|…" 规划 2–5 个（没有时先规划），达成当前阶段时 mainline reach。',
@@ -78,6 +88,12 @@ const en: typeof zh = {
   child: (title, status) => `"${title}"${status ? ` ${status}` : ""}`,
   threadStatus: { running: "running", waiting: "needs you", failed: "last turn failed", idle: "", unknown: "" },
   parent: (title) => `Parent conversation: "${title}"`,
+  folderNotes: (folder, line) => `Hand-off notes in the same folder "${folder}": ${line}`,
+  folderNote: (name, day) => `${name} (${day})`,
+  folderConversations: (folder) => `Latest conversations in the same folder "${folder}":`,
+  folderConversation: (title, day, progress, id) => `- "${title}" (${day}${progress ? `, ${progress}` : ""}) id ${id}`,
+  folderRule: (notes, conversations) =>
+    `When the user wants to go on with any of it, first ${notes ? "read the hand-off notes" : ""}${notes && conversations ? ", then " : ""}${conversations ? "run codexhost thread read <id> (the command is at $CODEXHOST_CLI_PATH) to see how that conversation ended" : ""}; if they do not bring it up, leave it.`,
   rules: (cli) => `Rules (mainline is ${cli}; all commands: mainline --help):`,
   title: '- Keep the title specific, action + object (not "fix bug"): mainline title "…". Tags: 0–2 facets other conversations use too (project or repository, kind of work), never words of the title, numbers, versions or state words: mainline tags "a,b".',
   plan: '- Milestones are stage results: plan 2–5 with mainline plan "stage 1|stage 2|…" (first thing when there are none); mainline reach when the current one is reached.',
@@ -138,7 +154,28 @@ export function agentRulesV2(view: ConversationView, options: ProtocolV2Options)
   return ruleLines(view, options, wordsV2(options.locale)).join("\n");
 }
 
-export function agentContextV2(view: ConversationView, options: ProtocolV2Options): string {
+/** `12-28`, or `2025-12-28` in another year than `now`; in this computer's time zone. */
+const dayOf = (at: number, now: number) => {
+  const date = new Date(at);
+  const day = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return date.getFullYear() === new Date(now).getFullYear() ? day : `${date.getFullYear()}-${day}`;
+};
+
+function folderLines(brief: FolderBrief, w: typeof zh): string[] {
+  const { folder, notes, conversations, now } = brief;
+  // Another conversation's text goes to this one's model: masked first, like whatever else goes to a model.
+  const plain = (text: string) => clip(maskSecrets(text), BRIEF_CHARS);
+  // A file name in full: the agent has to open it.
+  const lines: string[] = [];
+  if (notes.length) lines.push(w.folderNotes(folder, notes.map(({ name, at }) => w.folderNote(maskSecrets(name), dayOf(at, now))).join(w.sep)));
+  if (conversations.length) lines.push(w.folderConversations(folder));
+  for (const { title, at, done, total, current, threadId } of conversations)
+    lines.push(w.folderConversation(plain(title), dayOf(at, now), total ? w.line.progress(done, total, current && plain(current)) : "", threadId));
+  return [...lines, w.folderRule(notes.length > 0, conversations.length > 0)];
+}
+
+/** The full text. `brief` is told only to a conversation without a mainline: one that has just begun. */
+export function agentContextV2(view: ConversationView, options: ProtocolV2Options, brief?: FolderBrief): string {
   const w = wordsV2(options.locale);
   const lines: string[] = [];
   if (view.draft) {
@@ -149,6 +186,7 @@ export function agentContextV2(view: ConversationView, options: ProtocolV2Option
       if (view.firstPrompt) lines.push(w.firstPrompt(view.firstPrompt));
     }
     if (view.parent) lines.push(w.parent(view.parent.title));
+    if (brief) lines.push(...folderLines(brief, w));
     return [...lines, ...ruleLines(view, options, w)].join("\n");
   }
   // Only the tags worth showing: a one-off tag, or one the title says already, tells the agent nothing.

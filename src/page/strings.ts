@@ -234,6 +234,7 @@ export interface PageStrings {
   driftPolicy: string;
   driftPolicies: Record<"ask" | "note" | "off", string>;
   showCapsule: string;
+  folderBrief: string;
   prAlerts: string;
   /** The look: the highlight colour (four swatches) and the glass. */
   look: string;
@@ -594,6 +595,7 @@ const zh: PageStrings = {
   driftPolicy: "同一对话里出现新问题时",
   driftPolicies: { ask: "先问我（推荐）", note: "只记录，不打断", off: "不检查" },
   showCapsule: "对话标题栏也显示主线胶囊",
+  folderBrief: "新对话开始时，告诉 Agent 同一文件夹里的接续文件和最近的对话",
   prAlerts: "我经手的 PR 和 issue 有新动态时提醒我（经 gh 读 GitHub，只读）",
   look: "外观",
   accentLabel: "强调色",
@@ -840,6 +842,7 @@ const en: PageStrings = {
   driftPolicy: "When a new problem shows up in the same conversation",
   driftPolicies: { ask: "Ask me first (recommended)", note: "Note it, keep going", off: "Do not check" },
   showCapsule: "Also show the mainline capsule in the conversation header",
+  folderBrief: "Tell the agent of a new conversation about hand-off notes and the latest conversations in the same folder",
   prAlerts: "Alert me to news on my PRs and issues (reads GitHub through gh, read only)",
   look: "Look",
   accentLabel: "Highlight color",

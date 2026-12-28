@@ -289,6 +289,7 @@ export async function activate(ctx: BackendContext, options: BackendOptions = {}
       const saved = await favorites.current();
       return [...Object.keys(state.conversations), ...Object.keys(state.prompts), ...saved.items.map((item) => item.threadId)];
     },
+    briefed: async () => Object.values((await currentState()).conversations).flatMap(({ threadId, status, parentId }) => (status === "done" || parentId ? [] : [threadId])),
     remote: { hosts: () => remote.hosts(), down: (hostId) => remote.down(hostId), listed: () => remote.listed(), failed: (hostId, error) => remote.failed(hostId, error) },
   });
   const github = new GitHubWatcher(refs, log, untilAborted(options.runGh ?? createGhRunner(), stopping.signal), Date.now, stopping.signal);

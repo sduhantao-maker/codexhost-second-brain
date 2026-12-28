@@ -38,7 +38,7 @@ const REFERENCE = [
 
 /**
  * A tag that names a PR or issue ("PR #42", "shop-web #42", "PR 42 review", "#42", "42") or is a
- * version by itself ("v0.10.3", "1.2"): never a facet. A version inside a longer name ("第三章v2",
+ * version by itself ("v0.10.3", "1.2"): never a facet. A version inside a longer name ("结算页v2",
  * "python3.11") can be one.
  */
 export function notAFacet(tag: string): boolean {

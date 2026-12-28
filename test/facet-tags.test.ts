@@ -115,7 +115,7 @@ describe("the tags a view shows", () => {
     for (const tag of ["shop-web #42", "shop-web#42", "owner/repo#42", "o/r#42", "PR 42 review", "review PR42", "pr-42", "fix_pr_42", "修复PR42", "Issue #7 回归", "issue-57", "bug 12", "MR !3", "GH-42", "pull request 42", "o/r/pull/42", "o/r/issues/7", "#42号"])
       expect(notAFacet(tag), tag).toBe(true);
     // Words that carry digits, versions inside a longer name, a language with its version, a colour.
-    for (const tag of ["ipv6", "web3", "python3", "python3.11", "h264", "react-18", "第三章v2", "C#10", "F# 8", "#3d7682", "PR review", "pr-review", "issue-tracker", "sprint 3", "gh-pages", "bugfix"])
+    for (const tag of ["ipv6", "web3", "python3", "python3.11", "h264", "react-18", "结算页v2", "C#10", "F# 8", "#3d7682", "PR review", "pr-review", "issue-tracker", "sprint 3", "gh-pages", "bugfix"])
       expect(notAFacet(tag), tag).toBe(false);
   });
 
@@ -264,7 +264,7 @@ describe("the summarizing model", () => {
     expect(tagVocabulary([...many, ...many])).toHaveLength(VOCABULARY_SIZE);
     expect(VOCABULARY_SIZE).toBe(30);
     for (const number of ["PR #42", "pr42", "Issue 7", "#12", "12", "MR !3".replace("!", "#"), "v0.10.3", "1.2", "2.0.0-beta.1"]) expect(notAFacet(number), number).toBe(true);
-    for (const facet of ["shop-web", "修复", "tabpfn-3", "第三章v2", "3d", "h264"]) expect(notAFacet(facet), facet).toBe(false);
+    for (const facet of ["shop-web", "修复", "tabpfn-3", "结算页v2", "3d", "h264"]) expect(notAFacet(facet), facet).toBe(false);
   });
 
   it("is never offered a tag that carries a PR or issue reference, and never keeps one it answers", () => {

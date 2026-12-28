@@ -17,7 +17,9 @@
  */
 import { shortHost } from "../core/hosts.js";
 import { requestOf } from "../core/model.js";
-import { addMention, extractLinks, folderName, pruneThreads, REF_LIMITS, type Link, type Mention, type RefIndex, type ScanRecord } from "../core/refs.js";
+import { addMention, extractLinks, folderName, NO_START, pruneThreads, REF_LIMITS, type Link, type Mention, type RefIndex, type ScanRecord } from "../core/refs.js";
+import { fingerprint } from "../node/context-record.js";
+import { folderKeys } from "../node/folder.js";
 import { readIndex, updateIndex, type RefsPaths } from "../node/refs-store.js";
 import { HttpError, type ApiTurn, type ExternalApi, type ListedThread } from "./external-api.js";
 import type { Log } from "./log.js";
@@ -52,6 +54,10 @@ export interface ScannerOptions {
   remote?: ScannerRemote;
   now?(): number;
   pauseMs?: number;
+  /** Conversations a new one can be told about (src/core/folder-brief.ts): their first turn is read once, to know copies. */
+  briefed?(): Iterable<string> | Promise<Iterable<string>>;
+  /** Overrides how folders are told apart (tests). */
+  folderKeys?: typeof folderKeys;
 }
 
 type Queued = ListedThread & { attempts: number };
@@ -61,6 +67,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A turn still in progress gets read again next time, so its final reply is not missed. */
 const unfinished = (turn: ApiTurn | undefined) => Boolean(turn && /run|progress|pending|queue/iu.test(turn.status));
 
+/** `ScanRecord.start` from the first turn; undefined while that turn was not read or is not over. */
+const startOf = (first: ApiTurn | undefined): string | undefined =>
+  !first || unfinished(first)
+    ? undefined
+    : first.messages.some(({ role, text }) => role === "agent" && text.trim())
+      ? fingerprint(JSON.stringify(first.messages.map(({ role, text }) => [role, text])))
+      : NO_START;
+
 /** Whether two records of a conversation look the same on every page. */
 const sameShown = (a: ScanRecord, b: ScanRecord) =>
   !a.unreadable && a.title === b.title && (a.cwd ? folderName(a.cwd) : undefined) === b.cwd && a.firstPrompt === b.firstPrompt;
@@ -68,6 +82,10 @@ const sameShown = (a: ScanRecord, b: ScanRecord) =>
 export class Scanner {
   readonly #queue: Queued[] = [];
   readonly #queued = new Set<string>();
+  /** The keys of working folders, by path; undefined for one that hung, which this pass does not try again. */
+  readonly #folders = new Map<string, string | undefined>();
+  /** Conversations read before 0.12, whose first turn is read when there is nothing else to do. */
+  #firsts: string[] = [];
   /** Records of conversations read since the last write that only moved how far they were read. */
   readonly #held = new Map<string, ScanRecord>();
   #heldSince = 0;
@@ -132,7 +150,7 @@ export class Scanner {
     let delay = this.#pause();
     try {
       // A round is over, or what is held has waited long enough: write it.
-      if (this.#held.size && (!this.#queue.length || this.#held.size >= HOLD_MAX || this.#now() - this.#heldSince >= HOLD_MS)) await this.#write();
+      if (this.#held.size && (!(this.#queue.length || this.#firsts.length) || this.#held.size >= HOLD_MAX || this.#now() - this.#heldSince >= HOLD_MS)) await this.#write();
       const thread = this.#queue.shift();
       if (thread?.hostId && this.options.remote?.down(thread.hostId)) {
         // Its host cannot be reached now: a later listing brings it back, as its record did not change.
@@ -167,6 +185,7 @@ export class Scanner {
         const sinceRecent = now - this.#lastRecentAt;
         if (!this.#fullPassAt || now - this.#fullPassAt >= FULL_PASS_EVERY_MS) await this.#listAll(index);
         else if (sinceRecent >= this.options.recentEveryMs()) await this.#listRecent(index);
+        else if (this.#firsts.length) await this.#readFirst(this.#firsts.shift()!, index);
         else delay = Math.max(1000, this.options.recentEveryMs() - sinceRecent);
       }
     } catch (error) {
@@ -221,6 +240,8 @@ export class Scanner {
       if (cursor) await sleep(this.#pause());
     } while (cursor);
     const all = [...byId.values()];
+    this.#folders.clear();
+    await this.#learnFolders(all);
     this.#enqueue(all, index);
     this.#listedHosts.clear();
     await this.#discoverHosts(index);
@@ -244,17 +265,53 @@ export class Scanner {
         const record = draft.threads[thread.threadId];
         const cwd = thread.cwd ? folderName(thread.cwd) : "";
         if (record && !record.cwd && cwd) record.cwd = cwd;
+        const folder = this.#folderOf(thread);
+        if (record && folder) record.folder = folder;
         if (record && thread.harnessId && record.harnessId !== thread.harnessId) record.harnessId = thread.harnessId;
       }
       // Status reads "reading" while a pass has work queued.
       if (this.#queue.length) draft.crawl.done = false;
       // A listing far shorter than the last one may have missed a whole source: forget nothing on its word.
       if (!keep) return;
-      if (all.length && all.length * 2 >= before) pruned = pruneThreads(draft, new Set(byId.keys()), keep);
+      if (all.length && all.length * 2 >= before) {
+        pruned = pruneThreads(draft, new Set(byId.keys()), keep);
+        for (const [threadId, record] of Object.entries(draft.threads))
+          if (byId.has(threadId) || record.hostId) delete record.unlisted;
+          else record.unlisted = true;
+      }
       else if (Object.keys(draft.threads).length) doubted = before;
     });
+    const briefed = new Set((await this.options.briefed?.()) ?? []);
+    this.#firsts = all.flatMap(({ threadId }) => (briefed.has(threadId) && index.threads[threadId] && !this.#known(index, threadId)!.start ? [threadId] : []));
     if (pruned) this.log.info(`forgot ${pruned} conversations codexhost no longer lists`);
     if (doubted !== undefined) this.log.info(`kept every conversation: codexhost listed ${all.length}, the last full listing ${doubted}`);
+  }
+
+  /** Finds the keys of folders not known yet. Those on other computers have none. */
+  async #learnFolders(threads: readonly ListedThread[]): Promise<void> {
+    const fresh = [...new Set(threads.flatMap(({ cwd, hostId }) => (cwd && !hostId && !this.#folders.has(cwd) ? [cwd] : [])))];
+    if (!fresh.length) return;
+    const keys = await (this.options.folderKeys ?? folderKeys)(fresh);
+    for (const cwd of fresh) {
+      const key = keys.get(cwd);
+      // Not there now: asked again with the next conversation in it, since its disk may be back.
+      if (key !== null) this.#folders.set(cwd, key);
+    }
+  }
+
+  #folderOf(thread: ListedThread): string | undefined {
+    return thread.cwd && !thread.hostId ? this.#folders.get(thread.cwd) : undefined;
+  }
+
+  /** Reads the first turn of a conversation read before its digest was kept. One that cannot be read waits for the next full pass. */
+  async #readFirst(threadId: string, index: RefIndex): Promise<void> {
+    const known = this.#known(index, threadId);
+    if (!known || known.start) return;
+    const { turns } = await this.api.readTurns(threadId, { from: 1, to: 1 }).catch(() => ({ turns: [] as ApiTurn[] }));
+    const start = startOf(turns.find(({ turnNumber }) => turnNumber === 1));
+    if (!start) return;
+    this.#held.set(threadId, { ...known, start });
+    this.#heldSince ||= this.#now();
   }
 
   /** Every conversation of one remote host, each entry naming it. */
@@ -349,7 +406,10 @@ export class Scanner {
           .trim()
       : "";
     const keptFirst = known?.firstPrompt ?? (firstPrompt ? Array.from(firstPrompt).slice(0, REF_LIMITS.firstPrompt).join("") : undefined);
+    const start = known?.start ?? startOf(first);
     const cwd = thread.cwd ? folderName(thread.cwd) : known?.cwd ? folderName(known.cwd) : "";
+    await this.#learnFolders([thread]);
+    const folder = this.#folderOf(thread) ?? known?.folder;
     const harnessId = thread.harnessId ?? known?.harnessId;
     const record: ScanRecord = {
       turns: Math.max(scanned, known?.turns ?? 0, 0),
@@ -357,6 +417,8 @@ export class Scanner {
       scannedAt: now,
       ...(thread.title ? { title: thread.title } : {}),
       ...(cwd ? { cwd } : {}),
+      ...(folder ? { folder } : {}),
+      ...(start ? { start } : {}),
       ...(keptFirst ? { firstPrompt: keptFirst } : {}),
       ...(harnessId ? { harnessId } : {}),
       ...(hostId ? { hostId } : {}),

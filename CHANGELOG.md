@@ -1,5 +1,11 @@
 # 更新记录 / Changelog
 
+## 0.12.0
+
+**新对话知道从哪接着做。** 装好 Agent 协作后，在一个文件夹里开新对话时，Agent 一开头就会知道：这个文件夹最上层有哪些接续文件（文件名以「接续」「交接」或 `handoff` 开头），以及比它们更新的最多 4 个没完成的对话做到了哪。只给文件名、标题、日期、里程碑和编号，不含对话内容，先遮掉密钥；你没提到时 Agent 不会去管它们。第一轮完全相同的分叉副本只算最近动过的那个，同名的另一个文件夹不算。更新后第一次启动时，后台给没完成的旧对话各读一次第一轮，好认出副本。主文件夹和 codexhost 给单个对话建的文件夹里不带。设置里可以关掉「新对话开始时，告诉 Agent 同一文件夹里的接续文件和最近的对话」。
+
+**A new conversation knows where to pick up.** With the agent integration installed, an agent that starts in a folder is told at once which hand-off notes lie at its top (file names starting with `handoff`, 接续 or 交接), and where the latest unfinished conversations there stand, 4 at most and only those newer than the notes. It gets file names, titles, dates, milestones and ids, secrets masked first and no conversation text, and leaves them alone unless you bring them up. Of forks whose first turn is the same only the one that moved last counts, and another folder of the same name does not. After the update the backend reads the first turn of each unfinished older conversation once, to know such forks. Nothing is said in your home folder or in a folder codexhost made for a single conversation. Turn it off with "Tell the agent of a new conversation about hand-off notes and the latest conversations in the same folder" in the settings.
+
 ## 0.11.3
 
 修了 codexhost Web 侧栏里转接链上的对话不出悬停卡片的问题：现在鼠标停在转接前和转接后的这些对话行上也会照常显示悬停卡片，PR 与 Issue 新动态的小方块也画在这些行上；点这些行上的置顶、归档按钮不会把新动态标成已读。

@@ -50,7 +50,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
-  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook). So is folderBrief: on.
 };
 var ERROR_CODES = [
   /** A request the code does not take; the message says why. */

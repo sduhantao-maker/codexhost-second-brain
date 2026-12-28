@@ -4,6 +4,7 @@
  * child conversations, and links back to PRs and issues. `run` is the whole program.
  */
 import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ExternalApi } from "../node/external-api.js";
@@ -40,15 +41,17 @@ import {
   type V2Context,
 } from "../core/conversation-ops.js";
 import { conversationView, type ConversationView, type DraftFacts, type ViewSources } from "../core/conversation-view.js";
+import { folderBrief, NOTE, type FolderBrief } from "../core/folder-brief.js";
 import { addFavorite, flatten, lastReply, locatePassage, removeFavorite, searchFavorites, type NewFavorite } from "../core/favorites.js";
 import { DEFAULT_SETTINGS, isErrorCode, isThreadId, localeOf, MainlineError, type ErrorCode, type Locale, type Settings } from "../core/model.js";
 import { agentContextV2, agentRulesV2, nextContext, statusLineV2, type ContextPrint, type ProtocolV2Options } from "../core/protocol-v2.js";
-import { addMention, extractLinks, firstRequestOf, refView, setNote, type RefIndex } from "../core/refs.js";
+import { addMention, extractLinks, firstRequestOf, projectFolder, refView, setNote, type RefIndex } from "../core/refs.js";
 import { searchConversations } from "../core/search.js";
 import { shownTagsOf } from "../core/tags.js";
 import { fingerprint, pruneSeen, readSeen, writeSeen, type ContextChannel } from "../node/context-record.js";
 import { spawnChild, type DelegationApi } from "../node/delegate.js";
 import { favoritesPaths, readFavorites, updateFavorites } from "../node/favorites-store.js";
+import { folderKey, lookInto } from "../node/folder.js";
 import { createGhRunner, type RunGh } from "../node/gh.js";
 import { freshenRefs } from "../node/refs-github.js";
 import { commandPath, defaultDataDir, EXTENSION_ID, isExtensionDataDir } from "../node/paths.js";
@@ -66,6 +69,10 @@ export interface CliIo {
   /** Where this script lives; an installed copy sits in `<data dir>/bin/`. */
   scriptPath?: string;
   now?(): number;
+  /** The folder the command runs in; this process's own when left out. */
+  cwd?(): string;
+  /** Overrides how long to wait for the folder (tests). */
+  folderWaitMs?: number;
   /** Overrides how child conversations are started (tests). */
   delegation?: DelegationApi;
   /** Overrides how gh is run (tests). */
@@ -458,6 +465,31 @@ function contextOptions(settings: Settings, locale: Locale, dataDir: string): Pr
   return { cli: commandPath(dataDir), policy: settings.driftPolicy, locale, summaries: settings.autoSummarize };
 }
 
+/** How long a new conversation's first message waits for its folder. Reading it takes about 50 ms; a busy computer takes longer, and a disk may have to wake up. */
+const FOLDER_WAIT_MS = 1500;
+
+/** The folder this command runs in, or undefined when it was deleted. */
+function hereOf(io: CliIo): string | undefined {
+  try {
+    return io.cwd?.() ?? process.cwd();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What to tell a conversation without a mainline about its folder. Nothing in the home folder, which
+ * holds unrelated conversations, or in a folder codexhost made for this one alone
+ * (`…/2026-12-28/<name>`).
+ */
+async function briefOf(state: StateV2, index: RefIndex, view: ConversationView, settings: Settings, cwd: string | undefined, io: CliIo, now: number): Promise<FolderBrief | undefined> {
+  if (!view.draft || settings.folderBrief === false || !cwd) return undefined;
+  const name = projectFolder(cwd);
+  if (!name || path.resolve(cwd) === path.resolve(io.env.HOME?.trim() || homedir()) || /^\d{4}-\d{2}-\d{2}$/u.test(path.basename(path.dirname(cwd)))) return undefined;
+  const [look] = await lookInto([cwd], { waitMs: io.folderWaitMs ?? FOLDER_WAIT_MS, note: NOTE });
+  return look && folderBrief(state, index, view.threadId, { key: folderKey(look.real ?? path.resolve(cwd)), name, notes: look.notes }, now);
+}
+
 /**
  * What an agent gets on one channel: the full text when it has not seen it (see `nextContext`),
  * else the status line, and the record of it, saved once the text is out. Saving never fails the
@@ -470,9 +502,9 @@ async function leanContext(
   view: ConversationView,
   options: ProtocolV2Options,
   now: number,
+  brief: () => Promise<FolderBrief | undefined>,
   session?: string,
 ): Promise<{ print: ContextPrint; full: string; status: string; save(): Promise<void> }> {
-  const full = agentContextV2(view, options);
   const status = statusLineV2(view, options.locale);
   // A hook call without its session id cannot tell a new Claude session from this one.
   const seen = channel === "hook" && session === undefined ? undefined : await readSeen(dataDir, threadId, channel);
@@ -484,7 +516,8 @@ async function leanContext(
   });
   return {
     print: next.print,
-    full,
+    // The folder is read only for the full text, not with every message.
+    full: next.print === "full" ? agentContextV2(view, options, await brief()) : "",
     status,
     save: async () => {
       try {
@@ -671,9 +704,11 @@ async function execute(
       const view = conversationView(threadId, offlineSources(state, index));
       if (flags.json) return JSON.stringify(plain({ ...view, settings, command: commandPath(dataDir) }));
       const options = contextOptions(settings, locale, dataDir);
-      if (flags.full) return agentContextV2(view, options);
+      // Asked for another conversation (--thread), this folder says nothing about it.
+      const brief = async () => (source.from === "flag" ? undefined : briefOf(state, index, view, settings, hereOf(io), io, now));
+      if (flags.full) return agentContextV2(view, options, await brief());
       // The full text the first time; after that what changed, and how to see everything again.
-      const context = await leanContext(dataDir, threadId, "show", view, options, now);
+      const context = await leanContext(dataDir, threadId, "show", view, options, now, brief);
       await context.save();
       return context.print === "full" ? context.full : `${context.status}\n${t.fullHint}`;
     }
@@ -997,10 +1032,12 @@ async function hook(kind: string | undefined, paths: StorePaths, dataDir: string
     const { threadId } = source;
     let prompt = "";
     let session: string | undefined;
+    let cwd = hereOf(io);
     try {
-      const input = JSON.parse((await readAll(io)) || "{}") as { prompt?: unknown; session_id?: unknown };
+      const input = JSON.parse((await readAll(io)) || "{}") as { prompt?: unknown; session_id?: unknown; cwd?: unknown };
       if (typeof input.prompt === "string") prompt = input.prompt;
       if (typeof input.session_id === "string" && input.session_id.trim()) session = input.session_id.trim();
+      if (typeof input.cwd === "string" && input.cwd.trim()) cwd = input.cwd;
     } catch {
       // Without the message the context is still useful.
     }
@@ -1016,7 +1053,8 @@ async function hook(kind: string | undefined, paths: StorePaths, dataDir: string
     }
     const settings = await readSettings(paths);
     const view = conversationView(threadId, offlineSources(state, index));
-    const context = await leanContext(dataDir, threadId, "hook", view, contextOptions(settings, localeFor(state, io.env), dataDir), now, session);
+    const brief = () => briefOf(state, index, view, settings, cwd, io, now);
+    const context = await leanContext(dataDir, threadId, "hook", view, contextOptions(settings, localeFor(state, io.env), dataDir), now, brief, session);
     if (context.print !== "none") {
       const text = context.print === "full" ? context.full : context.status;
       io.stdout(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } })}\n`);

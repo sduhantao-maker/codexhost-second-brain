@@ -2,6 +2,7 @@
 
 // src/cli/main.ts
 import { readFile as readFile3, stat as stat4 } from "node:fs/promises";
+import { homedir } from "node:os";
 import path7 from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -158,7 +159,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
-  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook). So is folderBrief: on.
 };
 var ERROR_CODES = [
   /** A request the code does not take; the message says why. */
@@ -321,7 +322,8 @@ function readSettingsValues(values) {
     summarizeOthers: record.summarizeOthers === "claude" || record.summarizeOthers === "codex" ? record.summarizeOthers : "none",
     // The look only when the user chose it; missing (or an accent this version does not know) reads as cyan and glass.
     ...ACCENTS.includes(record.accent) ? { accent: record.accent } : {},
-    ...typeof record.glass === "boolean" ? { glass: record.glass } : {}
+    ...typeof record.glass === "boolean" ? { glass: record.glass } : {},
+    ...typeof record.folderBrief === "boolean" ? { folderBrief: record.folderBrief } : {}
   };
 }
 var REQUEST_SCAN = 8e3;
@@ -1288,14 +1290,249 @@ function pinnedView(conversation) {
   return Object.keys(pinned).length ? { pinned } : {};
 }
 
+// src/core/refs.ts
+var REFS_VERSION = 1;
+var REF_LIMITS = {
+  refs: 2e3,
+  mentions: 8,
+  prompt: 200,
+  /** Characters kept of a conversation's first request (`ScanRecord.firstPrompt`), cut without a mark. */
+  firstPrompt: 200,
+  note: 300,
+  results: 20
+};
+var NO_START = "0".repeat(16);
+function emptyIndex() {
+  return { version: REFS_VERSION, rev: 0, refs: {}, threads: {}, crawl: { done: false, listed: 0 }, github: {} };
+}
+function refKey(repo, number) {
+  return `${repo}#${number}`;
+}
+var LINK = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(pull|issues)\/(\d{1,9})/gu;
+function extractLinks(text) {
+  const found = /* @__PURE__ */ new Map();
+  for (const match of text.matchAll(LINK)) {
+    const [, owner = "", name = "", type, digits = "0"] = match;
+    const repo = `${owner}/${name.replace(/\.git$/u, "")}`;
+    const number = Number(digits);
+    if (!number) continue;
+    const kind = type === "pull" ? "pr" : "issue";
+    const key = refKey(repo, number);
+    if (!found.has(key))
+      found.set(key, { key, repo, number, kind, url: `https://github.com/${repo}/${type === "pull" ? "pull" : "issues"}/${number}` });
+  }
+  return [...found.values()];
+}
+function clip(text, limit) {
+  const clean = text.replace(/\s+/gu, " ").trim();
+  const chars = Array.from(clean);
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}\u2026` : clean;
+}
+function ensureRef(index, link, now) {
+  let ref = index.refs[link.key];
+  if (!ref) {
+    ref = { ...link, mentions: [], lastMentionAt: now };
+    index.refs[link.key] = ref;
+  }
+  return ref;
+}
+var earlier = (a, b) => a.at - b.at || a.turn - b.turn;
+function addMention(index, link, mention) {
+  const ref = ensureRef(index, link, mention.at);
+  const prompt = mention.prompt ? clip(mention.prompt, REF_LIMITS.prompt) : void 0;
+  const next = { threadId: mention.threadId, turn: mention.turn, at: mention.at, role: mention.role, ...prompt ? { prompt } : {} };
+  const existing = ref.mentions.findIndex((item) => item.threadId === mention.threadId);
+  let changed = false;
+  if (existing < 0) {
+    ref.mentions.push(next);
+    changed = true;
+  } else {
+    const current = ref.mentions[existing];
+    if (current.turn === 0 && next.turn > 0 || next.turn > 0 && next.turn < current.turn) {
+      ref.mentions[existing] = { ...next, at: Math.min(current.at, next.at), ...next.prompt ? {} : current.prompt ? { prompt: current.prompt } : {} };
+      changed = true;
+    } else if (next.turn === current.turn && next.prompt && next.prompt !== current.prompt) {
+      ref.mentions[existing] = { ...current, prompt: next.prompt };
+      changed = true;
+    }
+  }
+  ref.mentions.sort(earlier);
+  ref.mentions.splice(REF_LIMITS.mentions);
+  if (mention.at > ref.lastMentionAt) {
+    ref.lastMentionAt = mention.at;
+    changed = true;
+  }
+  if (ref.kind !== link.kind && link.kind === "pr") {
+    ref.kind = "pr";
+    ref.url = link.url;
+    changed = true;
+  }
+  return changed;
+}
+function setNote(index, link, threadId, text, now) {
+  const ref = ensureRef(index, link, now);
+  const clean = clip(text, REF_LIMITS.note);
+  if (clean) ref.note = { text: clean, threadId, at: now };
+}
+function origin(ref) {
+  return ref.mentions.find((mention) => mention.turn > 0) ?? ref.mentions[0];
+}
+function pruneIndex(index) {
+  const all = Object.values(index.refs);
+  if (all.length <= REF_LIMITS.refs) return;
+  all.sort((a, b) => Math.max(a.lastMentionAt, a.activity?.at ?? 0) - Math.max(b.lastMentionAt, b.activity?.at ?? 0));
+  for (const ref of all.slice(0, all.length - REF_LIMITS.refs)) delete index.refs[ref.key];
+}
+function firstRequestOf(record) {
+  const text = record?.firstPrompt;
+  return text === void 0 ? void 0 : withoutChildWrapper(text, Array.from(text).length >= REF_LIMITS.firstPrompt);
+}
+function folderName(cwd) {
+  return cwd.split(/[\\/]+/u).filter(Boolean).at(-1) ?? "";
+}
+function projectFolder(cwd) {
+  const name = cwd ? folderName(cwd) : "";
+  return name && !/^thread-[0-9a-f]{8}-/iu.test(name) ? name : void 0;
+}
+var isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isTime3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+var isDigest = (value) => typeof value === "string" && /^[0-9a-f]{16}$/u.test(value);
+function readMention(raw) {
+  if (!isRecord4(raw) || typeof raw.threadId !== "string" || !isTime3(raw.at)) return void 0;
+  const turn = typeof raw.turn === "number" && Number.isInteger(raw.turn) && raw.turn >= 0 ? raw.turn : 0;
+  return {
+    threadId: raw.threadId,
+    turn,
+    at: raw.at,
+    role: raw.role === "user" ? "user" : "agent",
+    ...typeof raw.prompt === "string" && raw.prompt ? { prompt: raw.prompt } : {}
+  };
+}
+function readRef(key, raw) {
+  if (!isRecord4(raw) || typeof raw.repo !== "string" || typeof raw.number !== "number" || typeof raw.url !== "string") return void 0;
+  if (key !== refKey(raw.repo, raw.number)) return void 0;
+  const mentions = Array.isArray(raw.mentions) ? raw.mentions.flatMap((item) => readMention(item) ?? []) : [];
+  const ref = {
+    key,
+    repo: raw.repo,
+    number: raw.number,
+    kind: raw.kind === "pr" ? "pr" : "issue",
+    url: raw.url,
+    mentions: mentions.sort(earlier).slice(0, REF_LIMITS.mentions),
+    lastMentionAt: isTime3(raw.lastMentionAt) ? raw.lastMentionAt : 0
+  };
+  if (typeof raw.title === "string" && raw.title) ref.title = raw.title;
+  if (raw.state === "open" || raw.state === "closed" || raw.state === "merged") ref.state = raw.state;
+  if (isTime3(raw.checkedAt)) ref.checkedAt = raw.checkedAt;
+  if (isRecord4(raw.note) && typeof raw.note.text === "string" && typeof raw.note.threadId === "string" && isTime3(raw.note.at))
+    ref.note = { text: raw.note.text, threadId: raw.note.threadId, at: raw.note.at };
+  if (isRecord4(raw.activity) && isTime3(raw.activity.at) && typeof raw.activity.reason === "string")
+    ref.activity = { at: raw.activity.at, reason: raw.activity.reason, unseen: raw.activity.unseen === true };
+  if (isTime3(raw.notifiedAt)) ref.notifiedAt = raw.notifiedAt;
+  else if (ref.activity) ref.notifiedAt = ref.activity.at;
+  return ref;
+}
+function normalizeIndex(raw) {
+  if (!isRecord4(raw) || raw.version !== REFS_VERSION) throw new Error("Not a mainline refs file");
+  const index = emptyIndex();
+  index.rev = typeof raw.rev === "number" && Number.isSafeInteger(raw.rev) && raw.rev > 0 ? raw.rev : 0;
+  if (isRecord4(raw.refs))
+    for (const [key, value] of Object.entries(raw.refs)) {
+      const ref = readRef(key, value);
+      if (ref) index.refs[key] = ref;
+    }
+  if (isRecord4(raw.threads))
+    for (const [threadId, value] of Object.entries(raw.threads)) {
+      if (!isThreadId(threadId) || !isRecord4(value) || typeof value.turns !== "number" || typeof value.updatedAt !== "string") continue;
+      index.threads[threadId] = {
+        turns: value.turns,
+        updatedAt: value.updatedAt,
+        scannedAt: isTime3(value.scannedAt) ? value.scannedAt : 0,
+        ...typeof value.title === "string" && value.title ? { title: value.title } : {},
+        ...value.unreadable === true ? { unreadable: true } : {},
+        ...typeof value.cwd === "string" && value.cwd ? { cwd: value.cwd } : {},
+        ...isDigest(value.folder) ? { folder: value.folder } : {},
+        ...isDigest(value.start) ? { start: value.start } : {},
+        ...value.unlisted === true ? { unlisted: true } : {},
+        ...typeof value.firstPrompt === "string" && value.firstPrompt ? { firstPrompt: value.firstPrompt } : {},
+        ...typeof value.harnessId === "string" && value.harnessId ? { harnessId: value.harnessId.slice(0, 64) } : {},
+        ...isRemoteHostId(value.hostId) ? { hostId: value.hostId } : {}
+      };
+    }
+  if (isRecord4(raw.crawl))
+    index.crawl = {
+      done: raw.crawl.done === true,
+      listed: typeof raw.crawl.listed === "number" ? raw.crawl.listed : 0,
+      ...typeof raw.crawl.cursor === "string" ? { cursor: raw.crawl.cursor } : {},
+      ...isTime3(raw.crawl.startedAt) ? { startedAt: raw.crawl.startedAt } : {},
+      ...isTime3(raw.crawl.finishedAt) ? { finishedAt: raw.crawl.finishedAt } : {}
+    };
+  if (isRecord4(raw.github))
+    index.github = {
+      ...isTime3(raw.github.baselineAt) ? { baselineAt: raw.github.baselineAt } : {},
+      ...isTime3(raw.github.lastPollAt) ? { lastPollAt: raw.github.lastPollAt } : {},
+      ...typeof raw.github.error === "string" ? { error: raw.github.error } : {}
+    };
+  return index;
+}
+function refView(index, ref, titleOf2, hostOf = (threadId) => index.threads[threadId]?.hostId) {
+  const first = origin(ref);
+  const title = first ? titleOf2(first.threadId) ?? index.threads[first.threadId]?.title : void 0;
+  const hostId = first ? hostOf(first.threadId) : void 0;
+  return {
+    key: ref.key,
+    repo: ref.repo,
+    number: ref.number,
+    kind: ref.kind,
+    url: ref.url,
+    windows: new Set(ref.mentions.map((mention) => mention.threadId)).size,
+    lastMentionAt: ref.lastMentionAt,
+    ...ref.title ? { title: ref.title } : {},
+    ...ref.state ? { state: ref.state } : {},
+    ...first ? {
+      origin: {
+        threadId: first.threadId,
+        turn: first.turn,
+        ...title ? { title } : {},
+        ...first.prompt ? { prompt: withoutChildWrapper(first.prompt) } : {},
+        ...hostId && isRemoteHostId(hostId) ? { hostId } : {}
+      }
+    } : {},
+    ...ref.note ? { note: ref.note.text } : {},
+    ...ref.activity ? { activity: ref.activity } : {}
+  };
+}
+
+// src/core/folder-brief.ts
+var CONVERSATIONS = 4;
+var NOTES = 2;
+var NOTE = /^(?:接续|交接|hand-?off).*\.(?:md|txt)$/iu;
+function folderBrief(state, index, threadId, folder, now) {
+  const notes = [...folder.notes].sort((a, b) => b.at - a.at).slice(0, NOTES);
+  const latest = /* @__PURE__ */ new Map();
+  for (const conversation of Object.values(state.conversations)) {
+    const record = index.threads[conversation.threadId];
+    if (!record || record.folder !== folder.key || record.hostId || record.unlisted) continue;
+    if (conversation.threadId === threadId || conversation.parentId || conversation.status === "done") continue;
+    const at = Date.parse(record.updatedAt) || conversation.updatedAt;
+    if (at <= (notes[0]?.at ?? 0)) continue;
+    const key = record.start && record.start !== NO_START ? record.start : conversation.threadId;
+    if (at <= (latest.get(key)?.at ?? 0)) continue;
+    const current = currentMilestone(conversation)?.title;
+    latest.set(key, { threadId: conversation.threadId, title: conversation.title, at, ...progressOf(conversation), ...current ? { current } : {} });
+  }
+  const conversations = [...latest.values()].sort((a, b) => b.at - a.at).slice(0, CONVERSATIONS);
+  return notes.length || conversations.length ? { folder: folder.name, notes, conversations, now } : void 0;
+}
+
 // src/core/favorites.ts
 var FAVORITES_VERSION = 1;
 var FAVORITE_LIMITS = { text: 2e4, note: 500, items: 5e3, title: 120 };
 function emptyFavorites() {
   return { version: FAVORITES_VERSION, rev: 0, items: [] };
 }
-var isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var clip = (text, max) => {
+var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var clip2 = (text, max) => {
   const chars = Array.from(text);
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}\u2026` : text;
 };
@@ -1322,24 +1559,24 @@ function needlesOf(text, count = 3) {
   return [...new Set(lines)].slice(0, count);
 }
 function readFavorite(value) {
-  if (!isRecord4(value) || typeof value.id !== "string" || !isThreadId(value.threadId) || typeof value.text !== "string" || !value.text.trim()) return void 0;
+  if (!isRecord5(value) || typeof value.id !== "string" || !isThreadId(value.threadId) || typeof value.text !== "string" || !value.text.trim()) return void 0;
   if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return void 0;
   return {
     id: value.id,
     threadId: value.threadId,
     ...isRemoteHostId(value.hostId) ? { hostId: value.hostId } : {},
-    text: clip(value.text, FAVORITE_LIMITS.text),
+    text: clip2(value.text, FAVORITE_LIMITS.text),
     ...value.role === "agent" || value.role === "user" ? { role: value.role } : {},
     ...typeof value.turn === "number" && Number.isSafeInteger(value.turn) && value.turn > 0 ? { turn: value.turn } : {},
-    ...typeof value.threadTitle === "string" && value.threadTitle ? { threadTitle: clip(value.threadTitle, FAVORITE_LIMITS.title) } : {},
-    ...typeof value.note === "string" && value.note.trim() ? { note: clip(value.note.trim(), FAVORITE_LIMITS.note) } : {},
+    ...typeof value.threadTitle === "string" && value.threadTitle ? { threadTitle: clip2(value.threadTitle, FAVORITE_LIMITS.title) } : {},
+    ...typeof value.note === "string" && value.note.trim() ? { note: clip2(value.note.trim(), FAVORITE_LIMITS.note) } : {},
     source: value.source === "chat" ? "chat" : "select",
     createdAt: value.createdAt
   };
 }
 function normalizeFavorites(raw) {
   const file = emptyFavorites();
-  if (!isRecord4(raw) || raw.version !== FAVORITES_VERSION) return file;
+  if (!isRecord5(raw) || raw.version !== FAVORITES_VERSION) return file;
   file.rev = typeof raw.rev === "number" && Number.isSafeInteger(raw.rev) && raw.rev > 0 ? raw.rev : 0;
   if (Array.isArray(raw.items)) file.items = raw.items.flatMap((item) => readFavorite(item) ?? []).slice(-FAVORITE_LIMITS.items);
   return file;
@@ -1358,10 +1595,10 @@ function addFavorite(file, input, now, random) {
     id: newId((id) => taken.has(id), 6, random),
     threadId: input.threadId,
     ...isRemoteHostId(input.hostId) ? { hostId: input.hostId } : {},
-    text: clip(text, FAVORITE_LIMITS.text),
+    text: clip2(text, FAVORITE_LIMITS.text),
     ...input.role ? { role: input.role } : {},
     ...input.turn && Number.isSafeInteger(input.turn) && input.turn > 0 ? { turn: input.turn } : {},
-    ...input.threadTitle ? { threadTitle: clip(input.threadTitle, FAVORITE_LIMITS.title) } : {},
+    ...input.threadTitle ? { threadTitle: clip2(input.threadTitle, FAVORITE_LIMITS.title) } : {},
     source: input.source,
     createdAt: now
   };
@@ -1410,6 +1647,7 @@ function lastReply(turns) {
 var MILESTONES_SHOWN = 6;
 var TASKS_SHOWN = 6;
 var STATUS_TASK_CHARS = 80;
+var BRIEF_CHARS = 60;
 var zh = {
   head: (title, tags, status) => `\u3010\u4E3B\u7EBF\u3011\u672C\u5BF9\u8BDD\uFF1A\u300C${title}\u300D${tags.length ? ` ${tags.map((tag) => `#${tag}`).join(" ")}` : ""}${status ? `\uFF08${status}\uFF09` : ""}`,
   status: { active: "", paused: "\u5DF2\u6682\u505C", done: "\u5DF2\u5B8C\u6210" },
@@ -1428,6 +1666,11 @@ var zh = {
   child: (title, status) => `\u300C${title}\u300D${status}`,
   threadStatus: { running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u4F60\u5904\u7406", failed: "\u4E0A\u4E00\u8F6E\u5931\u8D25", idle: "", unknown: "" },
   parent: (title) => `\u6765\u81EA\u7236\u5BF9\u8BDD\uFF1A\u300C${title}\u300D`,
+  folderNotes: (folder, line) => `\u540C\u4E00\u6587\u4EF6\u5939\u300C${folder}\u300D\u91CC\u7684\u63A5\u7EED\u6587\u4EF6\uFF1A${line}`,
+  folderNote: (name, day) => `${name}\uFF08${day}\uFF09`,
+  folderConversations: (folder) => `\u540C\u4E00\u6587\u4EF6\u5939\u300C${folder}\u300D\u91CC\u6700\u8FD1\u7684\u5BF9\u8BDD\uFF1A`,
+  folderConversation: (title, day, progress, id) => `- \u300C${title}\u300D\uFF08${day}${progress ? `\uFF0C${progress}` : ""}\uFF09\u7F16\u53F7 ${id}`,
+  folderRule: (notes, conversations) => `\u7528\u6237\u8981\u63A5\u7740\u505A\u5176\u4E2D\u7684\u4E8B\u65F6\uFF0C\u5148${notes ? "\u8BFB\u63A5\u7EED\u6587\u4EF6" : ""}${notes && conversations ? "\uFF0C\u518D" : ""}${conversations ? "\u8FD0\u884C codexhost thread read <\u7F16\u53F7>\uFF08\u547D\u4EE4\u5728 $CODEXHOST_CLI_PATH\uFF09\u770B\u90A3\u4E2A\u5BF9\u8BDD\u6700\u540E\u8BF4\u5230\u54EA" : ""}\uFF1B\u6CA1\u63D0\u5230\u5C31\u4E0D\u7528\u7BA1\u3002`,
   rules: (cli) => `\u7EA6\u5B9A\uFF08mainline \u5373 ${cli}\uFF0C\u5168\u90E8\u547D\u4EE4\u89C1 mainline --help\uFF09\uFF1A`,
   title: '- \u6807\u9898\u8981\u5177\u4F53\uFF1A\u505A\u4EC0\u4E48 + \u5BF9\u8C61\uFF08\u4E0D\u8981\u5199\u300C\u4FEE bug\u300D\uFF09\uFF0C\u7528 mainline title "\u2026" \u7CBE\u70BC\uFF1B\u6807\u7B7E 0\u20132 \u4E2A\uFF0C\u7528\u522B\u7684\u5BF9\u8BDD\u4E5F\u5728\u7528\u7684\u5206\u9762\uFF08\u9879\u76EE\u6216\u4ED3\u5E93\u3001\u5DE5\u4F5C\u7C7B\u578B\uFF09\uFF0C\u4E0D\u7528\u6807\u9898\u91CC\u7684\u8BCD\u3001\u7F16\u53F7\u3001\u7248\u672C\u53F7\u548C\u72B6\u6001\u8BCD\uFF1Amainline tags "a,b"\u3002',
   plan: '- \u91CC\u7A0B\u7891\u662F\u9636\u6BB5\u6027\u6210\u679C\uFF1Amainline plan "\u9636\u6BB51|\u9636\u6BB52|\u2026" \u89C4\u5212 2\u20135 \u4E2A\uFF08\u6CA1\u6709\u65F6\u5148\u89C4\u5212\uFF09\uFF0C\u8FBE\u6210\u5F53\u524D\u9636\u6BB5\u65F6 mainline reach\u3002',
@@ -1467,6 +1710,11 @@ var en = {
   child: (title, status) => `"${title}"${status ? ` ${status}` : ""}`,
   threadStatus: { running: "running", waiting: "needs you", failed: "last turn failed", idle: "", unknown: "" },
   parent: (title) => `Parent conversation: "${title}"`,
+  folderNotes: (folder, line) => `Hand-off notes in the same folder "${folder}": ${line}`,
+  folderNote: (name, day) => `${name} (${day})`,
+  folderConversations: (folder) => `Latest conversations in the same folder "${folder}":`,
+  folderConversation: (title, day, progress, id) => `- "${title}" (${day}${progress ? `, ${progress}` : ""}) id ${id}`,
+  folderRule: (notes, conversations) => `When the user wants to go on with any of it, first ${notes ? "read the hand-off notes" : ""}${notes && conversations ? ", then " : ""}${conversations ? "run codexhost thread read <id> (the command is at $CODEXHOST_CLI_PATH) to see how that conversation ended" : ""}; if they do not bring it up, leave it.`,
   rules: (cli) => `Rules (mainline is ${cli}; all commands: mainline --help):`,
   title: '- Keep the title specific, action + object (not "fix bug"): mainline title "\u2026". Tags: 0\u20132 facets other conversations use too (project or repository, kind of work), never words of the title, numbers, versions or state words: mainline tags "a,b".',
   plan: '- Milestones are stage results: plan 2\u20135 with mainline plan "stage 1|stage 2|\u2026" (first thing when there are none); mainline reach when the current one is reached.',
@@ -1514,7 +1762,22 @@ function ruleLines(view, options, w) {
 function agentRulesV2(view, options) {
   return ruleLines(view, options, wordsV2(options.locale)).join("\n");
 }
-function agentContextV2(view, options) {
+var dayOf = (at, now) => {
+  const date = new Date(at);
+  const day = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return date.getFullYear() === new Date(now).getFullYear() ? day : `${date.getFullYear()}-${day}`;
+};
+function folderLines(brief, w) {
+  const { folder, notes, conversations, now } = brief;
+  const plain2 = (text) => clip3(maskSecrets(text), BRIEF_CHARS);
+  const lines = [];
+  if (notes.length) lines.push(w.folderNotes(folder, notes.map(({ name, at }) => w.folderNote(maskSecrets(name), dayOf(at, now))).join(w.sep)));
+  if (conversations.length) lines.push(w.folderConversations(folder));
+  for (const { title, at, done, total, current, threadId } of conversations)
+    lines.push(w.folderConversation(plain2(title), dayOf(at, now), total ? w.line.progress(done, total, current && plain2(current)) : "", threadId));
+  return [...lines, w.folderRule(notes.length > 0, conversations.length > 0)];
+}
+function agentContextV2(view, options, brief) {
   const w = wordsV2(options.locale);
   const lines = [];
   if (view.draft) {
@@ -1524,6 +1787,7 @@ function agentContextV2(view, options) {
       if (view.firstPrompt) lines.push(w.firstPrompt(view.firstPrompt));
     }
     if (view.parent) lines.push(w.parent(view.parent.title));
+    if (brief) lines.push(...folderLines(brief, w));
     return [...lines, ...ruleLines(view, options, w)].join("\n");
   }
   lines.push(w.head(view.title, view.shownTags ?? [], w.status[view.status] ?? ""));
@@ -1543,7 +1807,7 @@ function agentContextV2(view, options) {
   if (view.parent) lines.push(w.parent(view.parent.title));
   return [...lines, ...ruleLines(view, options, w)].join("\n");
 }
-var clip2 = (text, max) => {
+var clip3 = (text, max) => {
   const chars = Array.from(text);
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}\u2026` : text;
 };
@@ -1552,7 +1816,7 @@ function statusLineV2(view, locale) {
   if (view.draft) return w.line.none;
   const parts = [w.line.head(view.title, w.status[view.status] ?? "")];
   if (view.milestones.length) parts.push(w.line.progress(view.progress.done, view.progress.total, view.current?.title));
-  if (view.now) parts.push(w.line.doing(clip2(view.now.text, STATUS_TASK_CHARS)));
+  if (view.now) parts.push(w.line.doing(clip3(view.now.text, STATUS_TASK_CHARS)));
   const open = view.spinoffs.filter((spinoff) => spinoff.state === "open").length;
   if (open) parts.push(w.line.spinoffs(open));
   return parts.join(" \xB7 ");
@@ -1566,207 +1830,6 @@ function nextContext(seen, current) {
     return { print: "full", seen: current.session === void 0 ? fresh : { session: current.session, ...fresh } };
   }
   return { print: seen.status === current.status ? "none" : "status", seen: { ...seen, since, status: current.status } };
-}
-
-// src/core/refs.ts
-var REFS_VERSION = 1;
-var REF_LIMITS = {
-  refs: 2e3,
-  mentions: 8,
-  prompt: 200,
-  /** Characters kept of a conversation's first request (`ScanRecord.firstPrompt`), cut without a mark. */
-  firstPrompt: 200,
-  note: 300,
-  results: 20
-};
-function emptyIndex() {
-  return { version: REFS_VERSION, rev: 0, refs: {}, threads: {}, crawl: { done: false, listed: 0 }, github: {} };
-}
-function refKey(repo, number) {
-  return `${repo}#${number}`;
-}
-var LINK = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(pull|issues)\/(\d{1,9})/gu;
-function extractLinks(text) {
-  const found = /* @__PURE__ */ new Map();
-  for (const match of text.matchAll(LINK)) {
-    const [, owner = "", name = "", type, digits = "0"] = match;
-    const repo = `${owner}/${name.replace(/\.git$/u, "")}`;
-    const number = Number(digits);
-    if (!number) continue;
-    const kind = type === "pull" ? "pr" : "issue";
-    const key = refKey(repo, number);
-    if (!found.has(key))
-      found.set(key, { key, repo, number, kind, url: `https://github.com/${repo}/${type === "pull" ? "pull" : "issues"}/${number}` });
-  }
-  return [...found.values()];
-}
-function clip3(text, limit) {
-  const clean = text.replace(/\s+/gu, " ").trim();
-  const chars = Array.from(clean);
-  return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}\u2026` : clean;
-}
-function ensureRef(index, link, now) {
-  let ref = index.refs[link.key];
-  if (!ref) {
-    ref = { ...link, mentions: [], lastMentionAt: now };
-    index.refs[link.key] = ref;
-  }
-  return ref;
-}
-var earlier = (a, b) => a.at - b.at || a.turn - b.turn;
-function addMention(index, link, mention) {
-  const ref = ensureRef(index, link, mention.at);
-  const prompt = mention.prompt ? clip3(mention.prompt, REF_LIMITS.prompt) : void 0;
-  const next = { threadId: mention.threadId, turn: mention.turn, at: mention.at, role: mention.role, ...prompt ? { prompt } : {} };
-  const existing = ref.mentions.findIndex((item) => item.threadId === mention.threadId);
-  let changed = false;
-  if (existing < 0) {
-    ref.mentions.push(next);
-    changed = true;
-  } else {
-    const current = ref.mentions[existing];
-    if (current.turn === 0 && next.turn > 0 || next.turn > 0 && next.turn < current.turn) {
-      ref.mentions[existing] = { ...next, at: Math.min(current.at, next.at), ...next.prompt ? {} : current.prompt ? { prompt: current.prompt } : {} };
-      changed = true;
-    } else if (next.turn === current.turn && next.prompt && next.prompt !== current.prompt) {
-      ref.mentions[existing] = { ...current, prompt: next.prompt };
-      changed = true;
-    }
-  }
-  ref.mentions.sort(earlier);
-  ref.mentions.splice(REF_LIMITS.mentions);
-  if (mention.at > ref.lastMentionAt) {
-    ref.lastMentionAt = mention.at;
-    changed = true;
-  }
-  if (ref.kind !== link.kind && link.kind === "pr") {
-    ref.kind = "pr";
-    ref.url = link.url;
-    changed = true;
-  }
-  return changed;
-}
-function setNote(index, link, threadId, text, now) {
-  const ref = ensureRef(index, link, now);
-  const clean = clip3(text, REF_LIMITS.note);
-  if (clean) ref.note = { text: clean, threadId, at: now };
-}
-function origin(ref) {
-  return ref.mentions.find((mention) => mention.turn > 0) ?? ref.mentions[0];
-}
-function pruneIndex(index) {
-  const all = Object.values(index.refs);
-  if (all.length <= REF_LIMITS.refs) return;
-  all.sort((a, b) => Math.max(a.lastMentionAt, a.activity?.at ?? 0) - Math.max(b.lastMentionAt, b.activity?.at ?? 0));
-  for (const ref of all.slice(0, all.length - REF_LIMITS.refs)) delete index.refs[ref.key];
-}
-function firstRequestOf(record) {
-  const text = record?.firstPrompt;
-  return text === void 0 ? void 0 : withoutChildWrapper(text, Array.from(text).length >= REF_LIMITS.firstPrompt);
-}
-var isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var isTime3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
-function readMention(raw) {
-  if (!isRecord5(raw) || typeof raw.threadId !== "string" || !isTime3(raw.at)) return void 0;
-  const turn = typeof raw.turn === "number" && Number.isInteger(raw.turn) && raw.turn >= 0 ? raw.turn : 0;
-  return {
-    threadId: raw.threadId,
-    turn,
-    at: raw.at,
-    role: raw.role === "user" ? "user" : "agent",
-    ...typeof raw.prompt === "string" && raw.prompt ? { prompt: raw.prompt } : {}
-  };
-}
-function readRef(key, raw) {
-  if (!isRecord5(raw) || typeof raw.repo !== "string" || typeof raw.number !== "number" || typeof raw.url !== "string") return void 0;
-  if (key !== refKey(raw.repo, raw.number)) return void 0;
-  const mentions = Array.isArray(raw.mentions) ? raw.mentions.flatMap((item) => readMention(item) ?? []) : [];
-  const ref = {
-    key,
-    repo: raw.repo,
-    number: raw.number,
-    kind: raw.kind === "pr" ? "pr" : "issue",
-    url: raw.url,
-    mentions: mentions.sort(earlier).slice(0, REF_LIMITS.mentions),
-    lastMentionAt: isTime3(raw.lastMentionAt) ? raw.lastMentionAt : 0
-  };
-  if (typeof raw.title === "string" && raw.title) ref.title = raw.title;
-  if (raw.state === "open" || raw.state === "closed" || raw.state === "merged") ref.state = raw.state;
-  if (isTime3(raw.checkedAt)) ref.checkedAt = raw.checkedAt;
-  if (isRecord5(raw.note) && typeof raw.note.text === "string" && typeof raw.note.threadId === "string" && isTime3(raw.note.at))
-    ref.note = { text: raw.note.text, threadId: raw.note.threadId, at: raw.note.at };
-  if (isRecord5(raw.activity) && isTime3(raw.activity.at) && typeof raw.activity.reason === "string")
-    ref.activity = { at: raw.activity.at, reason: raw.activity.reason, unseen: raw.activity.unseen === true };
-  if (isTime3(raw.notifiedAt)) ref.notifiedAt = raw.notifiedAt;
-  else if (ref.activity) ref.notifiedAt = ref.activity.at;
-  return ref;
-}
-function normalizeIndex(raw) {
-  if (!isRecord5(raw) || raw.version !== REFS_VERSION) throw new Error("Not a mainline refs file");
-  const index = emptyIndex();
-  index.rev = typeof raw.rev === "number" && Number.isSafeInteger(raw.rev) && raw.rev > 0 ? raw.rev : 0;
-  if (isRecord5(raw.refs))
-    for (const [key, value] of Object.entries(raw.refs)) {
-      const ref = readRef(key, value);
-      if (ref) index.refs[key] = ref;
-    }
-  if (isRecord5(raw.threads))
-    for (const [threadId, value] of Object.entries(raw.threads)) {
-      if (!isThreadId(threadId) || !isRecord5(value) || typeof value.turns !== "number" || typeof value.updatedAt !== "string") continue;
-      index.threads[threadId] = {
-        turns: value.turns,
-        updatedAt: value.updatedAt,
-        scannedAt: isTime3(value.scannedAt) ? value.scannedAt : 0,
-        ...typeof value.title === "string" && value.title ? { title: value.title } : {},
-        ...value.unreadable === true ? { unreadable: true } : {},
-        ...typeof value.cwd === "string" && value.cwd ? { cwd: value.cwd } : {},
-        ...typeof value.firstPrompt === "string" && value.firstPrompt ? { firstPrompt: value.firstPrompt } : {},
-        ...typeof value.harnessId === "string" && value.harnessId ? { harnessId: value.harnessId.slice(0, 64) } : {},
-        ...isRemoteHostId(value.hostId) ? { hostId: value.hostId } : {}
-      };
-    }
-  if (isRecord5(raw.crawl))
-    index.crawl = {
-      done: raw.crawl.done === true,
-      listed: typeof raw.crawl.listed === "number" ? raw.crawl.listed : 0,
-      ...typeof raw.crawl.cursor === "string" ? { cursor: raw.crawl.cursor } : {},
-      ...isTime3(raw.crawl.startedAt) ? { startedAt: raw.crawl.startedAt } : {},
-      ...isTime3(raw.crawl.finishedAt) ? { finishedAt: raw.crawl.finishedAt } : {}
-    };
-  if (isRecord5(raw.github))
-    index.github = {
-      ...isTime3(raw.github.baselineAt) ? { baselineAt: raw.github.baselineAt } : {},
-      ...isTime3(raw.github.lastPollAt) ? { lastPollAt: raw.github.lastPollAt } : {},
-      ...typeof raw.github.error === "string" ? { error: raw.github.error } : {}
-    };
-  return index;
-}
-function refView(index, ref, titleOf2, hostOf = (threadId) => index.threads[threadId]?.hostId) {
-  const first = origin(ref);
-  const title = first ? titleOf2(first.threadId) ?? index.threads[first.threadId]?.title : void 0;
-  const hostId = first ? hostOf(first.threadId) : void 0;
-  return {
-    key: ref.key,
-    repo: ref.repo,
-    number: ref.number,
-    kind: ref.kind,
-    url: ref.url,
-    windows: new Set(ref.mentions.map((mention) => mention.threadId)).size,
-    lastMentionAt: ref.lastMentionAt,
-    ...ref.title ? { title: ref.title } : {},
-    ...ref.state ? { state: ref.state } : {},
-    ...first ? {
-      origin: {
-        threadId: first.threadId,
-        turn: first.turn,
-        ...title ? { title } : {},
-        ...first.prompt ? { prompt: withoutChildWrapper(first.prompt) } : {},
-        ...hostId && isRemoteHostId(hostId) ? { hostId } : {}
-      }
-    } : {},
-    ...ref.note ? { note: ref.note.text } : {},
-    ...ref.activity ? { activity: ref.activity } : {}
-  };
 }
 
 // src/core/search.ts
@@ -2297,8 +2360,56 @@ async function updateFavorites(paths, mutate) {
   });
 }
 
-// src/node/gh.ts
+// src/node/folder.ts
 import { spawn } from "node:child_process";
+var SCRIPT = `
+const fs = require("node:fs"), path = require("node:path");
+const { folders, note } = JSON.parse(fs.readFileSync(0, "utf8"));
+for (const folder of folders) {
+  let real;
+  const notes = [];
+  try { real = fs.realpathSync.native(folder); } catch {}
+  if (note) {
+    let names = [];
+    try { names = fs.readdirSync(folder).filter((name) => new RegExp(note, "iu").test(name)); } catch {}
+    for (const name of names) try { const info = fs.statSync(path.join(folder, name)); if (info.isFile()) notes.push({ name, at: info.mtimeMs }); } catch {}
+  }
+  fs.writeSync(1, JSON.stringify({ folder, real, notes }) + "\\n");
+}`;
+function readLook(line) {
+  try {
+    const look = JSON.parse(line);
+    return typeof look?.folder === "string" && Array.isArray(look.notes) ? [look] : [];
+  } catch {
+    return [];
+  }
+}
+function lookInto(folders, options) {
+  return new Promise((resolve) => {
+    let text = "";
+    const child = spawn(process.execPath, ["-e", SCRIPT], { stdio: ["pipe", "pipe", "ignore"], detached: true, windowsHide: true });
+    const finish = () => {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stdin.destroy();
+      child.unref();
+      resolve(text.split("\n").flatMap(readLook));
+    };
+    const timer = setTimeout(finish, options.waitMs);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      text += chunk;
+    });
+    child.on("error", finish);
+    child.on("close", finish);
+    child.stdin.on("error", () => void 0);
+    child.stdin.end(JSON.stringify({ folders, ...options.note ? { note: options.note.source } : {} }));
+  });
+}
+var folderKey = (real) => fingerprint(real);
+
+// src/node/gh.ts
+import { spawn as spawn2 } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path4 from "node:path";
@@ -2312,7 +2423,7 @@ function createGhRunner(executable = findGh(), timeoutMs = 2e4) {
       reject(new Error("GitHub CLI (gh) was not found"));
       return;
     }
-    const child = spawn(executable, args, {
+    const child = spawn2(executable, args, {
       env: {
         HOME: os.homedir(),
         PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
@@ -2450,7 +2561,7 @@ function commandPath(dataDir, platform = process.platform) {
 }
 
 // src/cli/main.ts
-var VERSION2 = true ? "0.11.3" : "dev";
+var VERSION2 = true ? "0.12.0" : "dev";
 var VALUE_FLAGS = {
   "--thread": "thread",
   "--data-dir": "dataDir",
@@ -2752,8 +2863,22 @@ async function ownConversation(source, env, known) {
 function contextOptions(settings, locale, dataDir) {
   return { cli: commandPath(dataDir), policy: settings.driftPolicy, locale, summaries: settings.autoSummarize };
 }
-async function leanContext(dataDir, threadId, channel, view, options, now, session) {
-  const full = agentContextV2(view, options);
+var FOLDER_WAIT_MS = 1500;
+function hereOf(io) {
+  try {
+    return io.cwd?.() ?? process.cwd();
+  } catch {
+    return void 0;
+  }
+}
+async function briefOf(state, index, view, settings, cwd, io, now) {
+  if (!view.draft || settings.folderBrief === false || !cwd) return void 0;
+  const name = projectFolder(cwd);
+  if (!name || path7.resolve(cwd) === path7.resolve(io.env.HOME?.trim() || homedir()) || /^\d{4}-\d{2}-\d{2}$/u.test(path7.basename(path7.dirname(cwd)))) return void 0;
+  const [look] = await lookInto([cwd], { waitMs: io.folderWaitMs ?? FOLDER_WAIT_MS, note: NOTE });
+  return look && folderBrief(state, index, view.threadId, { key: folderKey(look.real ?? path7.resolve(cwd)), name, notes: look.notes }, now);
+}
+async function leanContext(dataDir, threadId, channel, view, options, now, brief, session) {
   const status = statusLineV2(view, options.locale);
   const seen = channel === "hook" && session === void 0 ? void 0 : await readSeen(dataDir, threadId, channel);
   const next = nextContext(seen, {
@@ -2765,7 +2890,8 @@ ${agentRulesV2(view, options)}`),
   });
   return {
     print: next.print,
-    full,
+    // The folder is read only for the full text, not with every message.
+    full: next.print === "full" ? agentContextV2(view, options, await brief()) : "",
     status,
     save: async () => {
       try {
@@ -2906,8 +3032,9 @@ async function execute(command, rest, flags, state, settings, paths, dataDir, io
       const view = conversationView(threadId, offlineSources(state, index));
       if (flags.json) return JSON.stringify(plain({ ...view, settings, command: commandPath(dataDir) }));
       const options = contextOptions(settings, locale, dataDir);
-      if (flags.full) return agentContextV2(view, options);
-      const context = await leanContext(dataDir, threadId, "show", view, options, now);
+      const brief = async () => source.from === "flag" ? void 0 : briefOf(state, index, view, settings, hereOf(io), io, now);
+      if (flags.full) return agentContextV2(view, options, await brief());
+      const context = await leanContext(dataDir, threadId, "show", view, options, now, brief);
       await context.save();
       return context.print === "full" ? context.full : `${context.status}
 ${t.fullHint}`;
@@ -3189,10 +3316,12 @@ async function hook(kind, paths, dataDir, io) {
     const { threadId } = source;
     let prompt = "";
     let session;
+    let cwd = hereOf(io);
     try {
       const input = JSON.parse(await readAll(io) || "{}");
       if (typeof input.prompt === "string") prompt = input.prompt;
       if (typeof input.session_id === "string" && input.session_id.trim()) session = input.session_id.trim();
+      if (typeof input.cwd === "string" && input.cwd.trim()) cwd = input.cwd;
     } catch {
     }
     const now = io.now?.() ?? Date.now();
@@ -3206,7 +3335,8 @@ async function hook(kind, paths, dataDir, io) {
     }
     const settings = await readSettings(paths);
     const view = conversationView(threadId, offlineSources(state, index));
-    const context = await leanContext(dataDir, threadId, "hook", view, contextOptions(settings, localeFor(state, io.env), dataDir), now, session);
+    const brief = () => briefOf(state, index, view, settings, cwd, io, now);
+    const context = await leanContext(dataDir, threadId, "hook", view, contextOptions(settings, localeFor(state, io.env), dataDir), now, brief, session);
     if (context.print !== "none") {
       const text = context.print === "full" ? context.full : context.status;
       io.stdout(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } })}

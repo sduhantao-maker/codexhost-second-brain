@@ -2786,6 +2786,9 @@ class OverviewPage {
     const alerts = h("input", { attrs: { type: "checkbox", name: "prAlerts", "data-key": "setting:prAlerts" } });
     alerts.checked = this.#settings.prAlerts;
     alerts.addEventListener("change", () => void this.#saveSettings({ prAlerts: alerts.checked }));
+    const folder = h("input", { attrs: { type: "checkbox", name: "folderBrief", "data-key": "setting:folderBrief" } });
+    folder.checked = this.#settings.folderBrief !== false;
+    folder.addEventListener("change", () => void this.#saveSettings({ folderBrief: folder.checked }));
     const auto = h("input", { attrs: { type: "checkbox", name: "autoSummarize", "data-key": "setting:autoSummarize" } });
     auto.checked = this.#settings.autoSummarize;
     auto.addEventListener("change", () => void this.#saveSettings({ autoSummarize: auto.checked }));
@@ -2816,6 +2819,7 @@ class OverviewPage {
       this.#lookFields(),
       h("fieldset", { class: "mlp-field mlp-fieldset" }, h("legend", { class: "mlp-label", text: t.driftPolicy }), h("div", { class: "mlp-choices" }, ...radios)),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, capsule, h("span", { text: t.showCapsule }))),
+      h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, folder, h("span", { text: t.folderBrief }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, alerts, h("span", { text: t.prAlerts }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, auto, h("span", { text: t.autoSummarize }))),
       h("div", { class: "mlp-field" }, h("div", { class: "mlp-label", text: t.summarizeModel }), model),
@@ -3071,6 +3075,7 @@ function pickSettings(values: Record<string, unknown>): Partial<Settings> {
   // An accent this page does not know reads as the default.
   if (values.accent !== undefined) result.accent = ACCENTS.includes(values.accent as Accent) ? (values.accent as Accent) : "cyan";
   if (typeof values.glass === "boolean") result.glass = values.glass;
+  if (typeof values.folderBrief === "boolean") result.folderBrief = values.folderBrief;
   return result;
 }
 

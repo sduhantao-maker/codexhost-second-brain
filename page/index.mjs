@@ -159,7 +159,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
-  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook). So is folderBrief: on.
 };
 var ERROR_CODES = [
   /** A request the code does not take; the message says why. */
@@ -1320,6 +1320,7 @@ var zh = {
   driftPolicy: "\u540C\u4E00\u5BF9\u8BDD\u91CC\u51FA\u73B0\u65B0\u95EE\u9898\u65F6",
   driftPolicies: { ask: "\u5148\u95EE\u6211\uFF08\u63A8\u8350\uFF09", note: "\u53EA\u8BB0\u5F55\uFF0C\u4E0D\u6253\u65AD", off: "\u4E0D\u68C0\u67E5" },
   showCapsule: "\u5BF9\u8BDD\u6807\u9898\u680F\u4E5F\u663E\u793A\u4E3B\u7EBF\u80F6\u56CA",
+  folderBrief: "\u65B0\u5BF9\u8BDD\u5F00\u59CB\u65F6\uFF0C\u544A\u8BC9 Agent \u540C\u4E00\u6587\u4EF6\u5939\u91CC\u7684\u63A5\u7EED\u6587\u4EF6\u548C\u6700\u8FD1\u7684\u5BF9\u8BDD",
   prAlerts: "\u6211\u7ECF\u624B\u7684 PR \u548C issue \u6709\u65B0\u52A8\u6001\u65F6\u63D0\u9192\u6211\uFF08\u7ECF gh \u8BFB GitHub\uFF0C\u53EA\u8BFB\uFF09",
   look: "\u5916\u89C2",
   accentLabel: "\u5F3A\u8C03\u8272",
@@ -1550,6 +1551,7 @@ var en = {
   driftPolicy: "When a new problem shows up in the same conversation",
   driftPolicies: { ask: "Ask me first (recommended)", note: "Note it, keep going", off: "Do not check" },
   showCapsule: "Also show the mainline capsule in the conversation header",
+  folderBrief: "Tell the agent of a new conversation about hand-off notes and the latest conversations in the same folder",
   prAlerts: "Alert me to news on my PRs and issues (reads GitHub through gh, read only)",
   look: "Look",
   accentLabel: "Highlight color",
@@ -3945,6 +3947,9 @@ var OverviewPage = class {
     const alerts = h("input", { attrs: { type: "checkbox", name: "prAlerts", "data-key": "setting:prAlerts" } });
     alerts.checked = this.#settings.prAlerts;
     alerts.addEventListener("change", () => void this.#saveSettings({ prAlerts: alerts.checked }));
+    const folder = h("input", { attrs: { type: "checkbox", name: "folderBrief", "data-key": "setting:folderBrief" } });
+    folder.checked = this.#settings.folderBrief !== false;
+    folder.addEventListener("change", () => void this.#saveSettings({ folderBrief: folder.checked }));
     const auto = h("input", { attrs: { type: "checkbox", name: "autoSummarize", "data-key": "setting:autoSummarize" } });
     auto.checked = this.#settings.autoSummarize;
     auto.addEventListener("change", () => void this.#saveSettings({ autoSummarize: auto.checked }));
@@ -3974,6 +3979,7 @@ var OverviewPage = class {
       this.#lookFields(),
       h("fieldset", { class: "mlp-field mlp-fieldset" }, h("legend", { class: "mlp-label", text: t.driftPolicy }), h("div", { class: "mlp-choices" }, ...radios)),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, capsule, h("span", { text: t.showCapsule }))),
+      h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, folder, h("span", { text: t.folderBrief }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, alerts, h("span", { text: t.prAlerts }))),
       h("div", { class: "mlp-field" }, h("label", { class: "mlp-choice" }, auto, h("span", { text: t.autoSummarize }))),
       h("div", { class: "mlp-field" }, h("div", { class: "mlp-label", text: t.summarizeModel }), model),
@@ -4203,6 +4209,7 @@ function pickSettings(values) {
   if (typeof values.prAlerts === "boolean") result.prAlerts = values.prAlerts;
   if (values.accent !== void 0) result.accent = ACCENTS.includes(values.accent) ? values.accent : "cyan";
   if (typeof values.glass === "boolean") result.glass = values.glass;
+  if (typeof values.folderBrief === "boolean") result.folderBrief = values.folderBrief;
   return result;
 }
 function readInfo(value) {

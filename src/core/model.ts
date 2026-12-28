@@ -90,6 +90,8 @@ export interface Settings {
   accent?: Accent;
   /** Frosted floating layers and an overview that takes the host's background; off: solid colors. Missing reads as on. */
   glass?: boolean;
+  /** Tell a conversation that has just begun about the latest others in its folder. Missing reads as on. */
+  folderBrief?: boolean;
 }
 
 export type Accent = "cyan" | "blue" | "ink" | "amber";
@@ -106,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none",
-  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook). So is folderBrief: on.
 };
 
 /** codexhost's names of the agents whose own kind of model writes summaries. */
@@ -352,6 +354,7 @@ export function readSettingsValues(values: unknown): Settings {
     // The look only when the user chose it; missing (or an accent this version does not know) reads as cyan and glass.
     ...(ACCENTS.includes(record.accent as Accent) ? { accent: record.accent as Accent } : {}),
     ...(typeof record.glass === "boolean" ? { glass: record.glass } : {}),
+    ...(typeof record.folderBrief === "boolean" ? { folderBrief: record.folderBrief } : {}),
   };
 }
 

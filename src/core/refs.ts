@@ -68,6 +68,12 @@ export interface ScanRecord {
    * starts. Readers still take `path.basename` of it, which gives the same for both.
    */
   cwd?: string;
+  /** That folder's key (src/node/folder.ts `folderKey`): a digest of its real path, to tell folders of one name apart. */
+  folder?: string;
+  /** A digest of the conversation's first turn, request and reply: copies of a conversation (forks) have the same. `NO_START` when that turn has no reply. */
+  start?: string;
+  /** Missing from codexhost's last full list, so archived or deleted; still here because something names it. */
+  unlisted?: boolean;
   /** The first request of the conversation, for drafts; read it with `firstRequestOf`. */
   firstPrompt?: string;
   /**
@@ -78,6 +84,9 @@ export interface ScanRecord {
   /** The remote host it runs on (`remote-peer:…`) when it is on another computer; none when local. */
   hostId?: string;
 }
+
+/** The `start` of a conversation whose first turn has no reply: "go on" alone tells no conversations apart. */
+export const NO_START = "0".repeat(16);
 
 export interface RefIndex {
   version: typeof REFS_VERSION;
@@ -468,6 +477,7 @@ export function shownContent(index: RefIndex): unknown {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{16}$/u.test(value);
 
 function readMention(raw: unknown): Mention | undefined {
   if (!isRecord(raw) || typeof raw.threadId !== "string" || !isTime(raw.at)) return undefined;
@@ -527,6 +537,9 @@ export function normalizeIndex(raw: unknown): RefIndex {
         ...(typeof value.title === "string" && value.title ? { title: value.title } : {}),
         ...(value.unreadable === true ? { unreadable: true } : {}),
         ...(typeof value.cwd === "string" && value.cwd ? { cwd: value.cwd } : {}),
+        ...(isDigest(value.folder) ? { folder: value.folder } : {}),
+        ...(isDigest(value.start) ? { start: value.start } : {}),
+        ...(value.unlisted === true ? { unlisted: true } : {}),
         ...(typeof value.firstPrompt === "string" && value.firstPrompt ? { firstPrompt: value.firstPrompt } : {}),
         ...(typeof value.harnessId === "string" && value.harnessId ? { harnessId: value.harnessId.slice(0, 64) } : {}),
         ...(isRemoteHostId(value.hostId) ? { hostId: value.hostId } : {}),

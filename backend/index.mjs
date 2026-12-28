@@ -1,5 +1,5 @@
 // src/backend/index.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { readdir as readdir5, rm as rm7, stat as stat7 } from "node:fs/promises";
 import os4 from "node:os";
 import path17 from "node:path";
@@ -154,7 +154,7 @@ var DEFAULT_SETTINGS = {
   autoSummarize: true,
   summarizeModel: "follow",
   summarizeOthers: "none"
-  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook).
+  // accent and glass are left out: missing, they read as cyan and on (src/ui/tokens.ts, applyLook). So is folderBrief: on.
 };
 var OWN_ENGINE = /* @__PURE__ */ new Map([
   ["claude-code", "claude"],
@@ -279,7 +279,8 @@ function readSettingsValues(values) {
     summarizeOthers: record.summarizeOthers === "claude" || record.summarizeOthers === "codex" ? record.summarizeOthers : "none",
     // The look only when the user chose it; missing (or an accent this version does not know) reads as cyan and glass.
     ...ACCENTS.includes(record.accent) ? { accent: record.accent } : {},
-    ...typeof record.glass === "boolean" ? { glass: record.glass } : {}
+    ...typeof record.glass === "boolean" ? { glass: record.glass } : {},
+    ...typeof record.folderBrief === "boolean" ? { folderBrief: record.folderBrief } : {}
   };
 }
 var REQUEST_SCAN = 8e3;
@@ -1305,6 +1306,7 @@ var REF_LIMITS = {
   note: 300,
   results: 20
 };
+var NO_START = "0".repeat(16);
 function emptyIndex() {
   return { version: REFS_VERSION, rev: 0, refs: {}, threads: {}, crawl: { done: false, listed: 0 }, github: {} };
 }
@@ -1531,6 +1533,7 @@ function shownContent(index) {
 }
 var isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isTime3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+var isDigest = (value) => typeof value === "string" && /^[0-9a-f]{16}$/u.test(value);
 function readMention(raw) {
   if (!isRecord4(raw) || typeof raw.threadId !== "string" || !isTime3(raw.at)) return void 0;
   const turn = typeof raw.turn === "number" && Number.isInteger(raw.turn) && raw.turn >= 0 ? raw.turn : 0;
@@ -1585,6 +1588,9 @@ function normalizeIndex(raw) {
         ...typeof value.title === "string" && value.title ? { title: value.title } : {},
         ...value.unreadable === true ? { unreadable: true } : {},
         ...typeof value.cwd === "string" && value.cwd ? { cwd: value.cwd } : {},
+        ...isDigest(value.folder) ? { folder: value.folder } : {},
+        ...isDigest(value.start) ? { start: value.start } : {},
+        ...value.unlisted === true ? { unlisted: true } : {},
         ...typeof value.firstPrompt === "string" && value.firstPrompt ? { firstPrompt: value.firstPrompt } : {},
         ...typeof value.harnessId === "string" && value.harnessId ? { harnessId: value.harnessId.slice(0, 64) } : {},
         ...isRemoteHostId(value.hostId) ? { hostId: value.hostId } : {}
@@ -3990,6 +3996,74 @@ var RemoteHosts = class {
   }
 };
 
+// src/node/context-record.ts
+import { createHash } from "node:crypto";
+var MAX_BYTES4 = 16 * 1024;
+var UNUSED_MS = 3 * 24 * 60 * 60 * 1e3;
+function fingerprint(text3) {
+  return createHash("sha256").update(text3).digest("hex").slice(0, 16);
+}
+
+// src/node/folder.ts
+import { spawn as spawn2 } from "node:child_process";
+var SCRIPT = `
+const fs = require("node:fs"), path = require("node:path");
+const { folders, note } = JSON.parse(fs.readFileSync(0, "utf8"));
+for (const folder of folders) {
+  let real;
+  const notes = [];
+  try { real = fs.realpathSync.native(folder); } catch {}
+  if (note) {
+    let names = [];
+    try { names = fs.readdirSync(folder).filter((name) => new RegExp(note, "iu").test(name)); } catch {}
+    for (const name of names) try { const info = fs.statSync(path.join(folder, name)); if (info.isFile()) notes.push({ name, at: info.mtimeMs }); } catch {}
+  }
+  fs.writeSync(1, JSON.stringify({ folder, real, notes }) + "\\n");
+}`;
+function readLook(line) {
+  try {
+    const look2 = JSON.parse(line);
+    return typeof look2?.folder === "string" && Array.isArray(look2.notes) ? [look2] : [];
+  } catch {
+    return [];
+  }
+}
+function lookInto(folders, options) {
+  return new Promise((resolve) => {
+    let text3 = "";
+    const child = spawn2(process.execPath, ["-e", SCRIPT], { stdio: ["pipe", "pipe", "ignore"], detached: true, windowsHide: true });
+    const finish = () => {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stdin.destroy();
+      child.unref();
+      resolve(text3.split("\n").flatMap(readLook));
+    };
+    const timer = setTimeout(finish, options.waitMs);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      text3 += chunk;
+    });
+    child.on("error", finish);
+    child.on("close", finish);
+    child.stdin.on("error", () => void 0);
+    child.stdin.end(JSON.stringify({ folders, ...options.note ? { note: options.note.source } : {} }));
+  });
+}
+var folderKey = (real) => fingerprint(real);
+var KEYS_WAIT_MS = 5e3;
+var KEYS_ROUNDS = 3;
+async function folderKeys(folders, waitMs = KEYS_WAIT_MS) {
+  const keys = /* @__PURE__ */ new Map();
+  let rest = folders;
+  for (let round = 0; rest.length && round < KEYS_ROUNDS; round += 1) {
+    const looks = await lookInto(rest, { waitMs });
+    for (const { folder, real } of looks) keys.set(folder, real === void 0 ? null : folderKey(real));
+    rest = rest.slice(looks.length + 1);
+  }
+  return keys;
+}
+
 // src/backend/scanner.ts
 var LIST_PAGE = 100;
 var RECENT_PAGE = 50;
@@ -4002,6 +4076,7 @@ var HOLD_MS = 6e4;
 var HOLD_MAX = 50;
 var sleep2 = (ms2) => new Promise((resolve) => setTimeout(resolve, ms2));
 var unfinished = (turn) => Boolean(turn && /run|progress|pending|queue/iu.test(turn.status));
+var startOf = (first) => !first || unfinished(first) ? void 0 : first.messages.some(({ role, text: text3 }) => role === "agent" && text3.trim()) ? fingerprint(JSON.stringify(first.messages.map(({ role, text: text3 }) => [role, text3]))) : NO_START;
 var sameShown = (a, b) => !a.unreadable && a.title === b.title && (a.cwd ? folderName(a.cwd) : void 0) === b.cwd && a.firstPrompt === b.firstPrompt;
 var Scanner = class {
   constructor(api, paths, log, options) {
@@ -4016,6 +4091,10 @@ var Scanner = class {
   options;
   #queue = [];
   #queued = /* @__PURE__ */ new Set();
+  /** The keys of working folders, by path; undefined for one that hung, which this pass does not try again. */
+  #folders = /* @__PURE__ */ new Map();
+  /** Conversations read before 0.12, whose first turn is read when there is nothing else to do. */
+  #firsts = [];
   /** Records of conversations read since the last write that only moved how far they were read. */
   #held = /* @__PURE__ */ new Map();
   #heldSince = 0;
@@ -4065,7 +4144,7 @@ var Scanner = class {
     this.#busy = true;
     let delay = this.#pause();
     try {
-      if (this.#held.size && (!this.#queue.length || this.#held.size >= HOLD_MAX || this.#now() - this.#heldSince >= HOLD_MS)) await this.#write();
+      if (this.#held.size && (!(this.#queue.length || this.#firsts.length) || this.#held.size >= HOLD_MAX || this.#now() - this.#heldSince >= HOLD_MS)) await this.#write();
       const thread2 = this.#queue.shift();
       if (thread2?.hostId && this.options.remote?.down(thread2.hostId)) {
         this.#queued.delete(thread2.threadId);
@@ -4097,6 +4176,7 @@ var Scanner = class {
         const sinceRecent = now - this.#lastRecentAt;
         if (!this.#fullPassAt || now - this.#fullPassAt >= FULL_PASS_EVERY_MS) await this.#listAll(index);
         else if (sinceRecent >= this.options.recentEveryMs()) await this.#listRecent(index);
+        else if (this.#firsts.length) await this.#readFirst(this.#firsts.shift(), index);
         else delay = Math.max(1e3, this.options.recentEveryMs() - sinceRecent);
       }
     } catch (error) {
@@ -4145,6 +4225,8 @@ var Scanner = class {
       if (cursor) await sleep2(this.#pause());
     } while (cursor);
     const all = [...byId.values()];
+    this.#folders.clear();
+    await this.#learnFolders(all);
     this.#enqueue(all, index);
     this.#listedHosts.clear();
     await this.#discoverHosts(index);
@@ -4167,15 +4249,46 @@ var Scanner = class {
         const record = draft.threads[thread2.threadId];
         const cwd = thread2.cwd ? folderName(thread2.cwd) : "";
         if (record && !record.cwd && cwd) record.cwd = cwd;
+        const folder = this.#folderOf(thread2);
+        if (record && folder) record.folder = folder;
         if (record && thread2.harnessId && record.harnessId !== thread2.harnessId) record.harnessId = thread2.harnessId;
       }
       if (this.#queue.length) draft.crawl.done = false;
       if (!keep) return;
-      if (all.length && all.length * 2 >= before) pruned = pruneThreads(draft, new Set(byId.keys()), keep);
-      else if (Object.keys(draft.threads).length) doubted = before;
+      if (all.length && all.length * 2 >= before) {
+        pruned = pruneThreads(draft, new Set(byId.keys()), keep);
+        for (const [threadId, record] of Object.entries(draft.threads))
+          if (byId.has(threadId) || record.hostId) delete record.unlisted;
+          else record.unlisted = true;
+      } else if (Object.keys(draft.threads).length) doubted = before;
     });
+    const briefed = new Set(await this.options.briefed?.() ?? []);
+    this.#firsts = all.flatMap(({ threadId }) => briefed.has(threadId) && index.threads[threadId] && !this.#known(index, threadId).start ? [threadId] : []);
     if (pruned) this.log.info(`forgot ${pruned} conversations codexhost no longer lists`);
     if (doubted !== void 0) this.log.info(`kept every conversation: codexhost listed ${all.length}, the last full listing ${doubted}`);
+  }
+  /** Finds the keys of folders not known yet. Those on other computers have none. */
+  async #learnFolders(threads) {
+    const fresh = [...new Set(threads.flatMap(({ cwd, hostId }) => cwd && !hostId && !this.#folders.has(cwd) ? [cwd] : []))];
+    if (!fresh.length) return;
+    const keys = await (this.options.folderKeys ?? folderKeys)(fresh);
+    for (const cwd of fresh) {
+      const key = keys.get(cwd);
+      if (key !== null) this.#folders.set(cwd, key);
+    }
+  }
+  #folderOf(thread2) {
+    return thread2.cwd && !thread2.hostId ? this.#folders.get(thread2.cwd) : void 0;
+  }
+  /** Reads the first turn of a conversation read before its digest was kept. One that cannot be read waits for the next full pass. */
+  async #readFirst(threadId, index) {
+    const known = this.#known(index, threadId);
+    if (!known || known.start) return;
+    const { turns } = await this.api.readTurns(threadId, { from: 1, to: 1 }).catch(() => ({ turns: [] }));
+    const start = startOf(turns.find(({ turnNumber }) => turnNumber === 1));
+    if (!start) return;
+    this.#held.set(threadId, { ...known, start });
+    this.#heldSince ||= this.#now();
   }
   /** Every conversation of one remote host, each entry naming it. */
   async #listHost(hostId) {
@@ -4232,10 +4345,10 @@ var Scanner = class {
     const total = latest.totalTurns;
     const turns = new Map(latest.turns.map((turn) => [turn.turnNumber, turn]));
     const lowest = latest.turns.reduce((min, turn) => Math.min(min, turn.turnNumber), total + 1);
-    for (let start = from; start < lowest; start += CHUNK2) {
+    for (let start2 = from; start2 < lowest; start2 += CHUNK2) {
       await sleep2(this.#pause());
-      const end = Math.min(start + CHUNK2 - 1, lowest - 1);
-      for (const turn of (await this.api.readTurns(thread2.threadId, { from: start, to: end }, hostId)).turns) turns.set(turn.turnNumber, turn);
+      const end = Math.min(start2 + CHUNK2 - 1, lowest - 1);
+      for (const turn of (await this.api.readTurns(thread2.threadId, { from: start2, to: end }, hostId)).turns) turns.set(turn.turnNumber, turn);
     }
     const scanned = unfinished(turns.get(total)) ? total - 1 : total;
     const now = this.#now();
@@ -4252,7 +4365,10 @@ var Scanner = class {
     const first = turns.get(1);
     const firstPrompt = first ? first.messages.filter((message) => message.role === "user").map((message) => requestOf(message.text)).join(" ").replace(/\s+/gu, " ").trim() : "";
     const keptFirst = known?.firstPrompt ?? (firstPrompt ? Array.from(firstPrompt).slice(0, REF_LIMITS.firstPrompt).join("") : void 0);
+    const start = known?.start ?? startOf(first);
     const cwd = thread2.cwd ? folderName(thread2.cwd) : known?.cwd ? folderName(known.cwd) : "";
+    await this.#learnFolders([thread2]);
+    const folder = this.#folderOf(thread2) ?? known?.folder;
     const harnessId = thread2.harnessId ?? known?.harnessId;
     const record = {
       turns: Math.max(scanned, known?.turns ?? 0, 0),
@@ -4260,6 +4376,8 @@ var Scanner = class {
       scannedAt: now,
       ...thread2.title ? { title: thread2.title } : {},
       ...cwd ? { cwd } : {},
+      ...folder ? { folder } : {},
+      ...start ? { start } : {},
       ...keptFirst ? { firstPrompt: keptFirst } : {},
       ...harnessId ? { harnessId } : {},
       ...hostId ? { hostId } : {}
@@ -4289,7 +4407,7 @@ var Scanner = class {
 };
 
 // src/backend/models.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
 import { mkdir as mkdir6, readFile as readFile7, rm as rm4, stat as stat5, writeFile as writeFile4 } from "node:fs/promises";
 import os3 from "node:os";
@@ -4372,7 +4490,7 @@ var isRecord12 = (value) => typeof value === "object" && value !== null && !Arra
 var failed = (result) => result.timedOut || result.signal !== null || result.code !== 0;
 function run(executable, args, input, cwd, options, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn2(executable, args, {
+    const child = spawn3(executable, args, {
       cwd,
       env: {
         ...extraEnv,
@@ -4710,7 +4828,7 @@ function readSummary(value) {
 // src/node/summary-counts.ts
 import path12 from "node:path";
 var COUNTED_DAYS = 14;
-var MAX_BYTES4 = 64 * 1024;
+var MAX_BYTES5 = 64 * 1024;
 var DAY_MS = 24 * 60 * 60 * 1e3;
 var ENGINES = ["claude", "codex"];
 var REASONS2 = ["auto", "manual", "backfill"];
@@ -4779,7 +4897,7 @@ async function countSummaryCall(paths, call) {
     counts.days[key] = day;
     await lease.check();
     const aside = stored.kind === "damaged" ? await setAside(paths.file) : void 0;
-    await writeJsonFile(paths.file, counts, MAX_BYTES4, void 0);
+    await writeJsonFile(paths.file, counts, MAX_BYTES5, void 0);
     return { counted: true, counts, ...aside ? { setAside: aside } : {} };
   });
 }
@@ -4791,7 +4909,7 @@ async function uncountSummaryCall(paths, call) {
     if (!day || day[call.engine][call.reason] <= 0) return counts;
     day[call.engine][call.reason] -= 1;
     await lease.check();
-    await writeJsonFile(paths.file, counts, MAX_BYTES4, void 0);
+    await writeJsonFile(paths.file, counts, MAX_BYTES5, void 0);
     return counts;
   });
 }
@@ -4800,7 +4918,7 @@ async function uncountSummaryCall(paths, call) {
 import { readFile as readFile8, rm as rm5 } from "node:fs/promises";
 import path13 from "node:path";
 var TRIED_FILE = "backfill-tried.json";
-var MAX_BYTES5 = 4 * 1024 * 1024;
+var MAX_BYTES6 = 4 * 1024 * 1024;
 var isRecord15 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var BackfillTried = class {
   #file;
@@ -4842,7 +4960,7 @@ var BackfillTried = class {
     if (this.#ids.has(threadId)) return;
     this.#ids.add(threadId);
     const tried = [...this.#ids];
-    const write = this.#writing.then(() => writeJsonFile(this.#file, { version: 1, requestedAt, tried }, MAX_BYTES5));
+    const write = this.#writing.then(() => writeJsonFile(this.#file, { version: 1, requestedAt, tried }, MAX_BYTES6));
     this.#writing = write.catch(() => void 0);
     await write;
   }
@@ -5729,7 +5847,7 @@ import path16 from "node:path";
 // src/node/attachment-owners.ts
 import path15 from "node:path";
 var VERSION = 1;
-var MAX_BYTES6 = 4 * 1024 * 1024;
+var MAX_BYTES7 = 4 * 1024 * 1024;
 function ownersPaths(attachmentsDir) {
   return { dir: attachmentsDir, file: path15.join(attachmentsDir, "owners.json"), lock: path15.join(attachmentsDir, "owners.lock") };
 }
@@ -5758,7 +5876,7 @@ async function updateOwners(paths, mutate) {
     if (JSON.stringify(draft) === JSON.stringify(current)) return;
     await lease.check();
     if (stored.kind === "damaged") await setAside(paths.file);
-    await writeJsonFile(paths.file, { version: VERSION, owners: draft }, MAX_BYTES6);
+    await writeJsonFile(paths.file, { version: VERSION, owners: draft }, MAX_BYTES7);
   });
 }
 
@@ -6012,10 +6130,10 @@ var OLD_FOLDER_EVERY_MS = 3e4;
 function homeAsTilde(file, home = os4.homedir()) {
   return home && (file === home || file.startsWith(`${home}${path17.sep}`)) ? `~${file.slice(home.length)}` : file;
 }
-var VERSION2 = true ? "0.11.3" : "dev";
+var VERSION2 = true ? "0.12.0" : "dev";
 var isRecord18 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var own3 = (record, key) => Object.hasOwn(record, key) ? record[key] : void 0;
-var contentKey = (value) => createHash("sha1").update(JSON.stringify(value)).digest("base64url").slice(0, 16);
+var contentKey = (value) => createHash2("sha1").update(JSON.stringify(value)).digest("base64url").slice(0, 16);
 var stateKey = (state) => {
   const { rev: _rev, jobs: _jobs, ...shown } = state;
   return contentKey(shown);
@@ -6128,6 +6246,7 @@ async function activate(ctx, options = {}) {
       const saved = await favorites.current();
       return [...Object.keys(state.conversations), ...Object.keys(state.prompts), ...saved.items.map((item) => item.threadId)];
     },
+    briefed: async () => Object.values((await currentState()).conversations).flatMap(({ threadId, status, parentId }) => status === "done" || parentId ? [] : [threadId]),
     remote: { hosts: () => remote.hosts(), down: (hostId) => remote.down(hostId), listed: () => remote.listed(), failed: (hostId, error) => remote.failed(hostId, error) }
   });
   const github = new GitHubWatcher(refs, log, untilAborted(options.runGh ?? createGhRunner(), stopping.signal), Date.now, stopping.signal);
